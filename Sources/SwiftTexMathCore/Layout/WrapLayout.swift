@@ -125,10 +125,6 @@ enum WrapLayout {
            env.style == .display,
            !items.isEmpty,
            let counter = equationCounter {
-            let auto = MathAtom.Tag(
-                contents: EquationNumbering.numberList(counter.takeString()),
-                parenthesize: true
-            )
             var childEnv = env
             childEnv.maxWidth = 0
             let ctx = LayoutContext(
@@ -139,9 +135,11 @@ enum WrapLayout {
                 equationCounter: equationCounter,
                 labelMap: labelMap
             )
-            pendingTag = .list(
-                EquationNumbering.makeTagDisplay(auto, env: childEnv, typeset: ctx.childTypesetter())
-            )
+            pendingTag = EquationNumbering.autoTagDisplay(
+                counter: counter,
+                env: childEnv,
+                typeset: ctx.childTypesetter()
+            ).node
         }
 
         guard !items.isEmpty || pendingTag != nil else { return DisplayList() }

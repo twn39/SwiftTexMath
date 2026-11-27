@@ -388,4 +388,18 @@ enum EquationNumbering {
         tagEnv.maxWidth = 0
         return typeset(body, tagEnv)
     }
+
+    /// Allocate the next equation number and build its parenthesized upright tag node.
+    static func autoTagDisplay(
+        counter: EquationCounter,
+        env: MathEnvironment,
+        typeset: (MathList, MathEnvironment) -> DisplayList
+    ) -> (bare: String, node: DisplayNode) {
+        let bare = counter.takeString()
+        let auto = MathAtom.Tag(
+            contents: numberList(bare),
+            parenthesize: true
+        )
+        return (bare, .list(makeTagDisplay(auto, env: env, typeset: typeset)))
+    }
 }

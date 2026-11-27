@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftTexMathCore
 
-/// SwiftUI view that renders a LaTeX math expression.
+/// SwiftUI view that renders a LaTeX math expression or a pre-laid-out ``DisplayList``.
 ///
 /// ```swift
 /// Math("x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}")
@@ -9,49 +9,132 @@ import SwiftTexMathCore
 ///   .mathTypesettingStyle(.display)
 /// ```
 public struct Math: View {
+    private enum Source {
+        case latex(String)
+        case prelaidOut(DisplayList, String?)
+    }
+
     @Environment(\.self) private var environment
     @Environment(\.mathFont) private var font
     @Environment(\.mathTypesettingStyle) private var typesettingStyle
     @Environment(\.mathRenderingMode) private var renderingMode
     @Environment(\.mathFonts) private var fonts
     @Environment(\.mathTextFallbackFontName) private var textFallbackFontName
+    @Environment(\.mathUserMacros) private var userMacros
+    @Environment(\.mathDynamicTypeEnabled) private var dynamicTypeEnabled
+    @Environment(\.mathAccessibilityMode) private var accessibilityMode
+    @ScaledMetric(relativeTo: .body) private var dynamicTypeScale: CGFloat = 1
 
-    private let latex: String
+    private let source: Source
 
     public init(_ latex: String) {
-        self.latex = latex
+        self.source = .latex(latex)
+    }
+
+    /// Render an already laid-out display list (e.g. from ``MathRenderer/layoutDetailed(_:environment:)``
+    /// with a shared ``EquationContext`` for sequential numbering).
+    public init(display: DisplayList, accessibilityLabel: String? = nil) {
+        self.source = .prelaidOut(display, accessibilityLabel)
+    }
+
+    private var effectiveFont: MathFont {
+        guard dynamicTypeEnabled else { return font }
+        return MathFont(name: font.name, size: max(1, font.size * dynamicTypeScale))
+    }
+
+    private var resolvedAccessibilityLabel: String {
+        switch source {
+        case .prelaidOut(let display, let explicit):
+            if let explicit { return explicit }
+            switch accessibilityMode {
+            case .custom(let label):
+                return label
+            case .latexSource, .plainText:
+                let plain = display.accessibilityPlainText
+                return plain.isEmpty ? "Empty math" : plain
+            }
+        case .latex(let latex):
+            switch accessibilityMode {
+            case .latexSource:
+                return latex.isEmpty ? "Empty math" : latex
+            case .custom(let label):
+                return label
+            case .plainText:
+                switch DisplayProvider.display(
+                    for: latex,
+                    font: effectiveFont,
+                    style: typesettingStyle,
+                    proposedWidth: 0,
+                    fonts: fonts,
+                    textFallbackFontName: textFallbackFontName,
+                    userMacros: userMacros
+                ) {
+                case .success(let display):
+                    let plain = display.accessibilityPlainText
+                    return plain.isEmpty ? "Empty math" : plain
+                case .failure(let error):
+                    return error.message.isEmpty ? "Math parse error" : error.message
+                }
+            }
+        }
+    }
+
+    private var resolvedForegroundCGColor: CGColor {
+        let color: Color = {
+            switch renderingMode {
+            case .monochrome:
+                return .primary
+            case .multicolor(let base):
+                return base
+            }
+        }()
+        return color.resolve(in: environment).cgColor
     }
 
     public var body: some View {
+        let renderFont = effectiveFont
+        let prelaidOut: DisplayList? = {
+            if case .prelaidOut(let d, _) = source { return d }
+            return nil
+        }()
+        let latexText: String = {
+            if case .latex(let s) = source { return s }
+            return ""
+        }()
+
         MathProposalLayout(
-            latex: latex,
-            font: font,
+            latex: latexText,
+            prelaidOutDisplay: prelaidOut,
+            font: renderFont,
             style: typesettingStyle,
             fonts: fonts,
-            textFallbackFontName: textFallbackFontName
+            textFallbackFontName: textFallbackFontName,
+            userMacros: userMacros
         ) {
             Canvas { context, size in
-                switch DisplayProvider.display(
-                    for: latex,
-                    font: font,
-                    style: typesettingStyle,
-                    proposedWidth: size.width,
-                    fonts: fonts,
-                    textFallbackFontName: textFallbackFontName
-                ) {
-                case .success(let display):
-                    let color: Color = {
-                        switch renderingMode {
-                        case .monochrome:
-                            return .primary
-                        case .multicolor(let base):
-                            return base
-                        }
-                    }()
+                if let display = prelaidOut {
                     context.draw(
                         display,
                         in: CGRect(origin: .zero, size: size),
-                        cgColor: color.resolve(in: environment).cgColor,
+                        cgColor: resolvedForegroundCGColor,
+                        fonts: fonts
+                    )
+                    return
+                }
+                switch DisplayProvider.display(
+                    for: latexText,
+                    font: renderFont,
+                    style: typesettingStyle,
+                    proposedWidth: size.width,
+                    fonts: fonts,
+                    textFallbackFontName: textFallbackFontName,
+                    userMacros: userMacros
+                ) {
+                case .success(let display):
+                    context.draw(
+                        display,
+                        in: CGRect(origin: .zero, size: size),
+                        cgColor: resolvedForegroundCGColor,
                         fonts: fonts
                     )
                 case .failure(let error):
@@ -64,7 +147,7 @@ public struct Math: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(latex.isEmpty ? "Empty math" : latex))
+        .accessibilityLabel(Text(resolvedAccessibilityLabel))
         .accessibilityAddTraits(.isStaticText)
     }
 }
@@ -85,10 +168,12 @@ private struct MathProposalLayout: Layout {
     }
 
     let latex: String
+    let prelaidOutDisplay: DisplayList?
     let font: MathFont
     let style: TypesettingStyle
     let fonts: any FontProviding
     let textFallbackFontName: String?
+    let userMacros: [String: MathParser.UserMacro]
 
     func makeCache(subviews: Subviews) -> Cache {
         Cache()
@@ -141,6 +226,17 @@ private struct MathProposalLayout: Layout {
     }
 
     private func updateCache(proposedWidth: CGFloat?, cache: inout Cache) {
+        if let display = prelaidOutDisplay {
+            let ascent = max(display.ascent, 0)
+            let descent = max(display.descent, 0)
+            cache.ascent = ascent
+            cache.descent = descent
+            cache.width = max(display.width, 1)
+            cache.height = max(ascent + descent, 1)
+            cache.measuredWidth = proposedWidth ?? .infinity
+            return
+        }
+
         // SwiftUI Layout best practice: a nil proposal means "what is your ideal size?"
         // Pass .infinity so the TeX typesetter measures at unconstrained natural width
         // rather than forcing a zero-width line-break (the previous width = 0 behaviour).
@@ -163,7 +259,8 @@ private struct MathProposalLayout: Layout {
             style: style,
             proposedWidth: width,
             fonts: fonts,
-            textFallbackFontName: textFallbackFontName
+            textFallbackFontName: textFallbackFontName,
+            userMacros: userMacros
         ) {
         case .success(let display):
             let ascent = max(display.ascent, 0)

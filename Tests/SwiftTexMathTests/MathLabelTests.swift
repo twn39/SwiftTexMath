@@ -80,4 +80,30 @@ func mathLabelFontAndStyleUpdates() {
     #expect(label.typesettingStyle == .text)
 }
 
+@Test @MainActor
+func mathLabelUserMacrosAndAccessibilityMode() {
+    let label = MathLabel(frame: CGRect(x: 0, y: 0, width: 200, height: 50))
+    label.userMacros = ["RR": .init(parameterCount: 0, replacement: #"\mathbb{R}"#)]
+    label.latex = #"\frac{a}{b}"#
+    label.accessibilityMode = .plainText
+    #if canImport(UIKit) && !os(watchOS)
+    let plainLabel = label.accessibilityLabel
+    #elseif canImport(AppKit)
+    let plainLabel = label.accessibilityLabel()
+    #endif
+    #expect(plainLabel == "(𝑎)/(𝑏)")
+
+    label.accessibilityMode = .custom("a over b")
+    #if canImport(UIKit) && !os(watchOS)
+    let customLabel = label.accessibilityLabel
+    #elseif canImport(AppKit)
+    let customLabel = label.accessibilityLabel()
+    #endif
+    #expect(customLabel == "a over b")
+
+    label.latex = #"\RR"#
+    #expect(label.parseError == nil)
+    #expect(label.displayList != nil)
+}
+
 #endif

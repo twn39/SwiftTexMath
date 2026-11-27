@@ -193,4 +193,18 @@ final class ArchitectureOptimizationTests: XCTestCase {
         XCTAssertEqual(glyphs.count, 4)
         XCTAssertTrue(glyphs.allSatisfy { $0 != 0 })
     }
+
+    func testCustomSymbolStoreConcurrentReadsAndWrites() async {
+        defer { AtomFactory.resetCustomSymbols() }
+        await withTaskGroup(of: Void.self) { group in
+            for i in 0..<20 {
+                group.addTask {
+                    let name = "customsym\(i)"
+                    AtomFactory.addLatexSymbol(name, atom: .ordinary("x"))
+                    _ = AtomFactory.atom(forCommand: name)
+                }
+            }
+        }
+        XCTAssertNotNil(AtomFactory.atom(forCommand: "customsym0"))
+    }
 }

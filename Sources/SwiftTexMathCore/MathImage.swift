@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import os
 import UniformTypeIdentifiers
 
 /// Renders laid-out math into a bitmap (`CGImage`) for previews, exports, and snapshot tests.
@@ -66,21 +67,23 @@ public enum MathImage {
         return render(display: display, fonts: fonts, options: options)
     }
 
-    private final class BitmapBufferPool: @unchecked Sendable {
-        private struct BufferEntry {
+    private final class BitmapBufferPool: Sendable {
+        private struct BufferEntry: Sendable {
             var capacity: Int
             var data: [UInt8]
         }
-        private let lock = NSLock()
-        private var storage: [BufferEntry] = []
+
+        private let storage = OSAllocatedUnfairLock(initialState: [BufferEntry]())
         private let capacity = 16
 
         func acquire(byteCount: Int) -> [UInt8] {
-            lock.lock()
-            defer { lock.unlock() }
-            if let idx = storage.firstIndex(where: { $0.capacity >= byteCount }) {
-                let entry = storage.remove(at: idx)
-                var buf = entry.data
+            let reused = storage.withLock { entries -> [UInt8]? in
+                guard let idx = entries.firstIndex(where: { $0.capacity >= byteCount }) else {
+                    return nil
+                }
+                return entries.remove(at: idx).data
+            }
+            if var buf = reused {
                 buf.withUnsafeMutableBufferPointer { ptr in
                     ptr.baseAddress?.initialize(repeating: 0, count: byteCount)
                 }
@@ -90,10 +93,10 @@ public enum MathImage {
         }
 
         func release(_ buffer: [UInt8]) {
-            lock.lock()
-            defer { lock.unlock() }
-            guard storage.count < capacity else { return }
-            storage.append(BufferEntry(capacity: buffer.count, data: buffer))
+            storage.withLock { entries in
+                guard entries.count < capacity else { return }
+                entries.append(BufferEntry(capacity: buffer.count, data: buffer))
+            }
         }
     }
 

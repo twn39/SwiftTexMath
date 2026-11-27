@@ -106,6 +106,47 @@ func mathViewConstructible() {
     #expect(inlineText.width > 61)
 }
 
+@Test func displayProviderExpandsUserMacrosInCache() throws {
+    let font = MathFont(name: .latinModern, size: 20)
+    let macros = ["RR": MathParser.UserMacro(parameterCount: 0, replacement: #"\mathbb{R}"#)]
+
+    let withoutMacro = DisplayProvider.display(
+        for: #"\RR"#,
+        font: font,
+        style: .display,
+        proposedWidth: 0
+    )
+    #expect(!withoutMacro.isSuccess)
+
+    let withMacro = try DisplayProvider.display(
+        for: #"\RR"#,
+        font: font,
+        style: .display,
+        proposedWidth: 0,
+        userMacros: macros
+    ).get()
+    #expect(withMacro.width > 0)
+}
+
+@Test @MainActor
+func mathViewModifiersAndPrelaidOutInit() throws {
+    let context = EquationContext(startNumber: 4)
+    let env = MathEnvironment(equationContext: context)
+    let result = try MathRenderer(environment: env).layoutDetailed(
+        latex: #"\begin{equation} x^2 + y^2 = z^2 \end{equation}"#
+    )
+    let prelaidOutView = Math(display: result.display, accessibilityLabel: "Pythagoras")
+        .mathDynamicType(true)
+        .mathAccessibilityMode(.plainText)
+
+    let macroView = Math(#"\RR"#)
+        .mathUserMacros(["RR": .init(parameterCount: 0, replacement: #"\mathbb{R}"#)])
+        .mathAccessibilityMode(.plainText)
+        .mathDynamicType()
+
+    _ = (prelaidOutView, macroView)
+}
+
 extension Result {
     var isSuccess: Bool {
         if case .success = self { return true }

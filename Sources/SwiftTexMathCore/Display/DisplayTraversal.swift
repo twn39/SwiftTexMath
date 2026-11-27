@@ -10,10 +10,10 @@ public enum DisplayTraversal {
     public static let defaultMaxDepth = 128
 }
 
-/// Shared mutable equation counter for amsmath-style auto-numbering during layout.
+/// Shared mutable equation counter for amsmath-style auto-numbering during a single layout pass.
 ///
 /// Held by reference so nested table/row layout shares one sequence.
-final class EquationCounter: @unchecked Sendable {
+final class EquationCounter {
     var next: Int
     var format: (@Sendable (Int) -> String)?
 

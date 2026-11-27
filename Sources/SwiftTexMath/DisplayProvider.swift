@@ -14,6 +14,12 @@ enum DisplayProvider {
         var proposedWidth: CGFloat
         var fontProviderID: ObjectIdentifier
         var textFallbackFontName: String?
+        var userMacros: [String: MathParser.UserMacro] = [:]
+    }
+
+    struct ASTKey: Hashable, Sendable {
+        var latex: String
+        var userMacros: [String: MathParser.UserMacro]
     }
 
     private final class LRUCache<Key: Hashable & Sendable, Value: Sendable>: Sendable {
@@ -111,7 +117,7 @@ enum DisplayProvider {
     }
 
     private static let displayCache = LRUCache<Key, Result<DisplayList, ParseError>>(capacity: 256)
-    private static let astCache = LRUCache<String, Result<MathList, ParseError>>(capacity: 256)
+    private static let astCache = LRUCache<ASTKey, Result<MathList, ParseError>>(capacity: 256)
 
     #if canImport(Darwin)
     private static let memoryPressureSource: (any DispatchSourceMemoryPressure)? = {
@@ -143,7 +149,8 @@ enum DisplayProvider {
         style: TypesettingStyle,
         proposedWidth: CGFloat,
         fonts: any FontProviding = FontRegistry.shared,
-        textFallbackFontName: String? = nil
+        textFallbackFontName: String? = nil,
+        userMacros: [String: MathParser.UserMacro] = [:]
     ) -> Result<DisplayList, ParseError> {
         #if canImport(Darwin)
         _ = memoryPressureSource
@@ -159,25 +166,27 @@ enum DisplayProvider {
             style: style,
             proposedWidth: effectiveMaxWidth,
             fontProviderID: providerID,
-            textFallbackFontName: textFallbackFontName
+            textFallbackFontName: textFallbackFontName,
+            userMacros: userMacros
         )
         if let cached = displayCache.get(key) {
             return cached
         }
 
+        let astKey = ASTKey(latex: latex, userMacros: userMacros)
         let parsed: Result<MathList, ParseError>
-        if let cachedAST = astCache.get(latex) {
+        if let cachedAST = astCache.get(astKey) {
             parsed = cachedAST
         } else {
             do {
-                let list = try MathParser.parse(latex)
+                let list = try MathParser.parse(latex, userMacros: userMacros)
                 parsed = .success(list)
             } catch let error as ParseError {
                 parsed = .failure(error)
             } catch {
                 parsed = .failure(ParseError(code: .internalError, message: error.localizedDescription))
             }
-            astCache.set(latex, parsed)
+            astCache.set(astKey, parsed)
         }
 
         let result: Result<DisplayList, ParseError>

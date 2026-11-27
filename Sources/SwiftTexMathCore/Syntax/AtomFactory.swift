@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Command / symbol tables for LaTeX math (ported from iosMath / SwiftUIMath).
 ///
@@ -24,46 +25,46 @@ public enum AtomFactory {
     public static let symbols: [String: MathAtom] = AtomFactoryTables.buildBuiltinSymbols()
 
     /// Thread-safe overlay for runtime-registered symbols / aliases.
-    private final class CustomSymbolStore: @unchecked Sendable {
-        private let lock = NSLock()
-        private var symbols: [String: MathAtom] = [:]
-        private var aliases: [String: String] = [:]
+    private final class CustomSymbolStore: Sendable {
+        private struct State: Sendable {
+            var symbols: [String: MathAtom] = [:]
+            var aliases: [String: String] = [:]
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
 
         func resolveAlias(_ command: String) -> String? {
-            lock.lock(); defer { lock.unlock() }
-            return aliases[command]
+            state.withLock { $0.aliases[command] }
         }
 
         func atom(for name: String) -> MathAtom? {
-            lock.lock(); defer { lock.unlock() }
-            return symbols[name]
+            state.withLock { $0.symbols[name] }
         }
 
         func addSymbol(_ name: String, atom: MathAtom) {
-            lock.lock(); defer { lock.unlock() }
-            symbols[name] = atom
+            state.withLock { $0.symbols[name] = atom }
         }
 
         func addAlias(_ name: String, target: String) {
-            lock.lock(); defer { lock.unlock() }
-            aliases[name] = target
+            state.withLock { $0.aliases[name] = target }
         }
 
         func remove(_ name: String) {
-            lock.lock(); defer { lock.unlock() }
-            symbols.removeValue(forKey: name)
-            aliases.removeValue(forKey: name)
+            state.withLock { s in
+                s.symbols.removeValue(forKey: name)
+                s.aliases.removeValue(forKey: name)
+            }
         }
 
         func reset() {
-            lock.lock(); defer { lock.unlock() }
-            symbols.removeAll()
-            aliases.removeAll()
+            state.withLock { s in
+                s.symbols.removeAll()
+                s.aliases.removeAll()
+            }
         }
 
         func snapshotSymbols() -> [String: MathAtom] {
-            lock.lock(); defer { lock.unlock() }
-            return symbols
+            state.withLock { $0.symbols }
         }
     }
 

@@ -38,8 +38,8 @@ behavior is approximated rather than fully TeX-faithful.
 | Topic | Behavior |
 |---|---|
 | **`MathLabel` platforms** | UIKit/AppKit only (not watchOS). |
-| **Interaction** | No atom hit-testing, selection, or copy-as-LaTeX gesture beyond setting `accessibilityLabel` to the source string. |
-| **Accessibility** | Host UI still prefers the LaTeX source string. Core also exposes `DisplayList.accessibilityPlainText` (glyph-order best-effort, not a full spoken math tree / MathML). |
+| **Interaction** | Supports long-press / context-menu / Edit-menu “Copy LaTeX” (`MathLabel.allowsCopyingLatex`). No atom hit-testing or partial glyph selection. |
+| **Accessibility** | Host UI defaults to the LaTeX source string and supports `MathAccessibilityMode` (`.latexSource`, `.plainText` via `DisplayList.accessibilityPlainText`, `.custom`) across `Math` and `MathLabel`. Not a full spoken math tree / MathML. |
 
 ## Macros & language surface
 

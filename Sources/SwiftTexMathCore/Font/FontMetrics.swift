@@ -205,13 +205,15 @@ public struct FontMetrics: Sendable, FontMetricsProtocol {
     /// (`*belowcmb`, under-arrows) share the same keys when present.
     func accentAttachmentX(for glyph: CGGlyph) -> CGFloat {
         let name = glyphName(for: glyph)
-        if let units = table.accents[name] {
-            return unitsToPoints(units)
-        }
-        // Alias: bare name ↔ combining form.
-        for key in [name + "cmb", name + "comb", name + "belowcmb"] where !key.isEmpty {
-            if let units = table.accents[key] {
+        if !name.isEmpty {
+            if let units = table.accents[name] {
                 return unitsToPoints(units)
+            }
+            // Alias: bare name ↔ combining form (checked only on direct miss).
+            for suffix in ["cmb", "comb", "belowcmb"] {
+                if let units = table.accents[name + suffix] {
+                    return unitsToPoints(units)
+                }
             }
         }
         let advances = advances(forGlyphs: [glyph])
@@ -221,9 +223,10 @@ public struct FontMetrics: Sendable, FontMetricsProtocol {
     /// Whether the MATH table has an explicit attachment entry for this glyph.
     func hasAccentAttachment(for glyph: CGGlyph) -> Bool {
         let name = glyphName(for: glyph)
+        guard !name.isEmpty else { return false }
         if table.accents[name] != nil { return true }
-        for key in [name + "cmb", name + "comb", name + "belowcmb"] {
-            if table.accents[key] != nil { return true }
+        for suffix in ["cmb", "comb", "belowcmb"] where table.accents[name + suffix] != nil {
+            return true
         }
         return false
     }
@@ -250,17 +253,19 @@ public struct FontMetrics: Sendable, FontMetricsProtocol {
     func horizontalVariantNames(for glyph: CGGlyph) -> [String] {
         let name = glyphName(for: glyph)
         guard !name.isEmpty else { return [] }
+        if let variants = table.hVariants[name], !variants.isEmpty {
+            return variants
+        }
         // MATH tables often list combining forms (`circumflexcmb`) while CT resolves
-        // U+0302 to `circumflex` — try common aliases.
-        let candidates = [
-            name,
-            name + "cmb",
-            name + "comb",
-            name.hasSuffix("cmb") ? String(name.dropLast(3)) : name
-        ]
-        var seen = Set<String>()
-        for key in candidates where seen.insert(key).inserted {
-            if let variants = table.hVariants[key], !variants.isEmpty {
+        // U+0302 to `circumflex` — try common aliases only when direct lookup misses.
+        for suffix in ["cmb", "comb"] {
+            if let variants = table.hVariants[name + suffix], !variants.isEmpty {
+                return variants
+            }
+        }
+        if name.hasSuffix("cmb") {
+            let trimmed = String(name.dropLast(3))
+            if let variants = table.hVariants[trimmed], !variants.isEmpty {
                 return variants
             }
         }
@@ -356,16 +361,19 @@ public struct FontMetrics: Sendable, FontMetricsProtocol {
 
     func horizontalAssembly(for glyph: CGGlyph) -> [GlyphPart] {
         let name = glyphName(for: glyph)
+        guard !name.isEmpty else { return [] }
         if let parts = assemblyPartsIfPresent(table.hAssembly[name]), !parts.isEmpty {
             return parts
         }
-        // Alias: CT may resolve U+2192 → `arrowright` while assembly is under that name.
-        for key in [
-            name,
-            name + "cmb",
-            name.hasSuffix("cmb") ? String(name.dropLast(3)) : name
-        ] where !key.isEmpty {
-            if let parts = assemblyPartsIfPresent(table.hAssembly[key]), !parts.isEmpty {
+        // Alias: CT may resolve U+2192 → `arrowright` while assembly is under a combining alias.
+        for suffix in ["cmb", "comb"] {
+            if let parts = assemblyPartsIfPresent(table.hAssembly[name + suffix]), !parts.isEmpty {
+                return parts
+            }
+        }
+        if name.hasSuffix("cmb") {
+            let trimmed = String(name.dropLast(3))
+            if let parts = assemblyPartsIfPresent(table.hAssembly[trimmed]), !parts.isEmpty {
                 return parts
             }
         }

@@ -182,15 +182,13 @@ public enum Typesetter {
            env.style == .display,
            !children.isEmpty,
            let counter = equationCounter {
-            let bare = counter.takeString()
-            pendingTagBare = bare
-            let auto = MathAtom.Tag(
-                contents: EquationNumbering.numberList(bare),
-                parenthesize: true
+            let auto = EquationNumbering.autoTagDisplay(
+                counter: counter,
+                env: env,
+                typeset: layoutCtx(env).childTypesetter()
             )
-            pendingTag = .list(
-                EquationNumbering.makeTagDisplay(auto, env: env, typeset: layoutCtx(env).childTypesetter())
-            )
+            pendingTagBare = auto.bare
+            pendingTag = auto.node
         }
 
         // Keep label map in sync with the line's visible marker (pre-pass already filled it).

@@ -35,6 +35,7 @@ let package = Package(
         .testTarget(
             name: "SwiftTexMathCoreTests",
             dependencies: ["SwiftTexMathCore"],
+            exclude: ["__Snapshots__"],
             resources: [
                 .copy("Goldens"),
                 .copy("Tex2MathCorpus"),
@@ -43,7 +44,8 @@ let package = Package(
         ),
         .testTarget(
             name: "SwiftTexMathTests",
-            dependencies: ["SwiftTexMath", "SwiftTexMathCore"]
+            dependencies: ["SwiftTexMath", "SwiftTexMathCore"],
+            exclude: ["__Snapshots__"]
         ),
         .executableTarget(
             name: "SwiftTexMathDemo",

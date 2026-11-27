@@ -85,6 +85,21 @@ open class MathLabel: MathLabelView {
         didSet { invalidateMath() }
     }
 
+    public var userMacros: [String: MathParser.UserMacro] = [:] {
+        didSet { invalidateMath() }
+    }
+
+    public var accessibilityMode: MathAccessibilityMode = .latexSource {
+        didSet { updateAccessibilityLabel() }
+    }
+
+    #if canImport(UIKit) && !os(watchOS)
+    /// When true, scales `mathFont.size` with Dynamic Type (`UIFontMetrics`).
+    public var adjustsFontForContentSizeCategory: Bool = false {
+        didSet { invalidateMath() }
+    }
+    #endif
+
     public private(set) var parseError: ParseError?
     public private(set) var displayList: DisplayList?
 
@@ -93,20 +108,21 @@ open class MathLabel: MathLabelView {
 
     private struct LayoutKey: Equatable {
         var latex: String
-        var mathFont: MathFont
+        var effectiveFont: MathFont
         var typesettingStyle: TypesettingStyle
         var maxWidth: CGFloat
         var textFallbackFontName: String?
+        var userMacros: [String: MathParser.UserMacro]
         var fontProviderID: ObjectIdentifier
     }
 
     private var lastLayoutKey: LayoutKey?
 
     #if canImport(UIKit) && !os(watchOS)
-    private let errorLabel = UILabel()
-    private var editMenuInteraction: UIEditMenuInteraction?
+    let errorLabel = UILabel()
+    var editMenuInteraction: UIEditMenuInteraction?
     #elseif canImport(AppKit)
-    private let errorLabel = NSTextField(labelWithString: "")
+    let errorLabel = NSTextField(labelWithString: "")
     #endif
 
     public override init(frame: CGRect) {
@@ -120,37 +136,7 @@ open class MathLabel: MathLabelView {
     }
 
     private func commonInit() {
-        #if canImport(UIKit) && !os(watchOS)
-        backgroundColor = .clear
-        isOpaque = false
-        contentMode = .redraw
-        isAccessibilityElement = true
-        accessibilityTraits = .staticText
-        isUserInteractionEnabled = true
-        let interaction = UIEditMenuInteraction(delegate: self)
-        addInteraction(interaction)
-        editMenuInteraction = interaction
-        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPressForCopy(_:)))
-        addGestureRecognizer(longPress)
-        errorLabel.textColor = .systemRed
-        errorLabel.numberOfLines = 0
-        errorLabel.font = .preferredFont(forTextStyle: .caption1)
-        errorLabel.isHidden = true
-        addSubview(errorLabel)
-        #elseif canImport(AppKit)
-        wantsLayer = true
-        layer?.backgroundColor = .clear
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        errorLabel.textColor = .systemRed
-        errorLabel.isEditable = false
-        errorLabel.isBordered = false
-        errorLabel.drawsBackground = false
-        errorLabel.lineBreakMode = .byWordWrapping
-        errorLabel.maximumNumberOfLines = 0
-        errorLabel.isHidden = true
-        addSubview(errorLabel)
-        #endif
+        setupPlatform()
         updateAccessibilityLabel()
     }
 
@@ -170,25 +156,27 @@ open class MathLabel: MathLabelView {
         #endif
     }
 
-    private func updateAccessibilityLabel() {
+    func updateAccessibilityLabel() {
         let label: String
         if let parseError {
             label = parseError.message.isEmpty
                 ? "Math parse error"
                 : "Math parse error: \(parseError.message)"
-        } else if latex.isEmpty {
-            label = "Empty math"
         } else {
-            label = latex
+            switch accessibilityMode {
+            case .custom(let customLabel):
+                label = customLabel
+            case .plainText:
+                let plain = displayList?.accessibilityPlainText ?? ""
+                label = plain.isEmpty ? (latex.isEmpty ? "Empty math" : latex) : plain
+            case .latexSource:
+                label = latex.isEmpty ? "Empty math" : latex
+            }
         }
-        #if canImport(UIKit) && !os(watchOS)
-        accessibilityLabel = label
-        #elseif canImport(AppKit)
-        setAccessibilityLabel(label)
-        #endif
+        applyAccessibilityLabelPlatform(label)
     }
 
-    private func invalidateMath() {
+    func invalidateMath() {
         lastLayoutKey = nil
         relayout()
         updateAccessibilityLabel()
@@ -202,9 +190,19 @@ open class MathLabel: MathLabelView {
         return max(0, hint - insetWidth)
     }
 
-    private func makeEnvironment(maxWidth: CGFloat) -> MathEnvironment {
+    private var effectiveMathFont: MathFont {
+        #if canImport(UIKit) && !os(watchOS)
+        if adjustsFontForContentSizeCategory {
+            let scaled = UIFontMetrics.default.scaledValue(for: mathFont.size, compatibleWith: traitCollection)
+            return MathFont(name: mathFont.name, size: max(1, scaled))
+        }
+        #endif
+        return mathFont
+    }
+
+    private func makeEnvironment(maxWidth: CGFloat, font: MathFont) -> MathEnvironment {
         MathEnvironment(
-            font: mathFont,
+            font: font,
             style: typesettingStyle.mathStyle,
             maxWidth: maxWidth,
             textFallbackFontName: textFallbackFontName
@@ -221,12 +219,14 @@ open class MathLabel: MathLabelView {
     private func relayout(for size: CGSize? = nil) {
         let layoutSize = size ?? bounds.size
         let maxWidth = effectiveMaxWidth(for: layoutSize)
+        let resolvedFont = effectiveMathFont
         let key = LayoutKey(
             latex: latex,
-            mathFont: mathFont,
+            effectiveFont: resolvedFont,
             typesettingStyle: typesettingStyle,
             maxWidth: maxWidth,
             textFallbackFontName: textFallbackFontName,
+            userMacros: userMacros,
             fontProviderID: fontProviderID()
         )
         if lastLayoutKey == key, (displayList != nil || parseError != nil) {
@@ -236,33 +236,21 @@ open class MathLabel: MathLabelView {
 
         parseError = nil
         displayList = nil
-        let env = makeEnvironment(maxWidth: maxWidth)
+        let env = makeEnvironment(maxWidth: maxWidth, font: resolvedFont)
         do {
-            displayList = try MathRenderer(environment: env, fonts: fonts).layout(latex: latex)
-            #if canImport(UIKit) && !os(watchOS)
-            errorLabel.isHidden = true
-            #elseif canImport(AppKit)
-            errorLabel.isHidden = true
-            #endif
+            displayList = try MathRenderer(
+                environment: env,
+                fonts: fonts,
+                userMacros: userMacros
+            ).layout(latex: latex)
+            updateErrorLabelPlatform(nil)
         } catch let error as ParseError {
             parseError = error
-            #if canImport(UIKit) && !os(watchOS)
-            errorLabel.text = error.message
-            errorLabel.isHidden = !displayErrorInline
-            #elseif canImport(AppKit)
-            errorLabel.stringValue = error.message
-            errorLabel.isHidden = !displayErrorInline
-            #endif
+            updateErrorLabelPlatform(error.message)
         } catch {
             let wrapped = ParseError(code: .internalError, message: error.localizedDescription)
             parseError = wrapped
-            #if canImport(UIKit) && !os(watchOS)
-            errorLabel.text = wrapped.message
-            errorLabel.isHidden = !displayErrorInline
-            #elseif canImport(AppKit)
-            errorLabel.stringValue = wrapped.message
-            errorLabel.isHidden = !displayErrorInline
-            #endif
+            updateErrorLabelPlatform(wrapped.message)
         }
     }
 
@@ -274,9 +262,13 @@ open class MathLabel: MathLabelView {
     }
 
     public func sizeThatFitsMath(_ size: CGSize) -> CGSize {
-        let env = makeEnvironment(maxWidth: effectiveMaxWidth(for: size))
+        let env = makeEnvironment(maxWidth: effectiveMaxWidth(for: size), font: effectiveMathFont)
         do {
-            let display = try MathRenderer(environment: env, fonts: fonts).layout(latex: latex)
+            let display = try MathRenderer(
+                environment: env,
+                fonts: fonts,
+                userMacros: userMacros
+            ).layout(latex: latex)
             return contentSize(for: display)
         } catch {
             return CGSize(width: max(120, size.width), height: 24)
@@ -307,20 +299,26 @@ open class MathLabel: MathLabelView {
     public override func layoutSubviews() {
         super.layoutSubviews()
         relayout(for: bounds.size)
-        errorLabel.frame = bounds.inset(
-            by: UIEdgeInsets(
-                top: contentInsets.top,
-                left: contentInsets.leading,
-                bottom: contentInsets.bottom,
-                right: contentInsets.trailing
-            )
-        )
+        layoutErrorLabelPlatform()
     }
 
     public override func draw(_ rect: CGRect) {
         super.draw(rect)
         guard let display = displayList, let ctx = UIGraphicsGetCurrentContext() else { return }
         drawMath(display, in: ctx, bounds: bounds)
+    }
+
+    public override var canBecomeFirstResponder: Bool { allowsCopyingLatex }
+
+    public override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(copy(_:)) {
+            return allowsCopyingLatex && !latex.isEmpty
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    public override func copy(_ sender: Any?) {
+        _ = copyLatexToPasteboard()
     }
 
     #elseif canImport(AppKit)
@@ -349,18 +347,30 @@ open class MathLabel: MathLabelView {
     public override func layout() {
         super.layout()
         relayout(for: bounds.size)
-        errorLabel.frame = CGRect(
-            x: bounds.minX + contentInsets.leading,
-            y: bounds.minY + contentInsets.top,
-            width: max(0, bounds.width - contentInsets.leading - contentInsets.trailing),
-            height: max(0, bounds.height - contentInsets.top - contentInsets.bottom)
-        )
+        layoutErrorLabelPlatform()
     }
 
     public override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let display = displayList, let ctx = NSGraphicsContext.current?.cgContext else { return }
         drawMath(display, in: ctx, bounds: bounds)
+    }
+
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        guard allowsCopyingLatex, !latex.isEmpty else { return super.menu(for: event) }
+        let menu = NSMenu()
+        menu.addItem(
+            withTitle: "Copy LaTeX",
+            action: #selector(copyLatexAction),
+            keyEquivalent: ""
+        )
+        return menu
+    }
+
+    public override var acceptsFirstResponder: Bool { true }
+
+    @objc public func copy(_ sender: Any?) {
+        _ = copyLatexToPasteboard()
     }
     #endif
 
@@ -388,84 +398,6 @@ open class MathLabel: MathLabelView {
         ctx.draw(display, at: .zero, foregroundColor: textColor.cgColor, fonts: fonts)
         ctx.restoreGState()
     }
-
-    private func setNeedsDisplayPlatform() {
-        #if canImport(UIKit) && !os(watchOS)
-        setNeedsDisplay()
-        #elseif canImport(AppKit)
-        needsDisplay = true
-        #endif
-    }
-
-    private func invalidateIntrinsicContentSizePlatform() {
-        #if canImport(UIKit) && !os(watchOS)
-        invalidateIntrinsicContentSize()
-        #elseif canImport(AppKit)
-        invalidateIntrinsicContentSize()
-        #endif
-    }
-
-    #if canImport(UIKit) && !os(watchOS)
-    @objc private func handleLongPressForCopy(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began, allowsCopyingLatex, !latex.isEmpty else { return }
-        let configuration = UIEditMenuConfiguration(
-            identifier: nil,
-            sourcePoint: gesture.location(in: self)
-        )
-        editMenuInteraction?.presentEditMenu(with: configuration)
-    }
-
-    public override var canBecomeFirstResponder: Bool { allowsCopyingLatex }
-
-    public override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(copy(_:)) {
-            return allowsCopyingLatex && !latex.isEmpty
-        }
-        return super.canPerformAction(action, withSender: sender)
-    }
-
-    public override func copy(_ sender: Any?) {
-        _ = copyLatexToPasteboard()
-    }
-    #elseif canImport(AppKit)
-    public override func menu(for event: NSEvent) -> NSMenu? {
-        guard allowsCopyingLatex, !latex.isEmpty else { return super.menu(for: event) }
-        let menu = NSMenu()
-        menu.addItem(
-            withTitle: "Copy LaTeX",
-            action: #selector(copyLatexAction),
-            keyEquivalent: ""
-        )
-        return menu
-    }
-
-    @objc private func copyLatexAction() {
-        _ = copyLatexToPasteboard()
-    }
-
-    public override var acceptsFirstResponder: Bool { true }
-
-    @objc public func copy(_ sender: Any?) {
-        _ = copyLatexToPasteboard()
-    }
-    #endif
 }
-
-#if canImport(UIKit) && !os(watchOS)
-@MainActor
-extension MathLabel: @preconcurrency UIEditMenuInteractionDelegate {
-    public func editMenuInteraction(
-        _ interaction: UIEditMenuInteraction,
-        menuFor configuration: UIEditMenuConfiguration,
-        suggestedActions: [UIMenuElement]
-    ) -> UIMenu? {
-        guard allowsCopyingLatex, !latex.isEmpty else { return nil }
-        let copy = UIAction(title: "Copy LaTeX") { [weak self] _ in
-            _ = self?.copyLatexToPasteboard()
-        }
-        return UIMenu(children: [copy])
-    }
-}
-#endif
 
 #endif
