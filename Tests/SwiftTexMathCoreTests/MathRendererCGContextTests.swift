@@ -33,6 +33,19 @@ struct MathRendererCGContextTests {
         let display = try renderer.layout(latex: #"A = \pi r^2"#)
         renderer.draw(display, in: context, at: CGPoint(x: 10, y: 20), foregroundColor: blackColor)
 
+        // Exercise supplementary-plane scalar fallback when glyphIDs is empty
+        let font = MathFont(name: .latinModern, size: 20)
+        let suppRun = GlyphRun(
+            text: "x\u{1D44E}y",
+            font: font,
+            ascent: 14,
+            descent: 4,
+            width: 30,
+            glyphIDs: []
+        )
+        let suppDisplay = DisplayList(ascent: 14, descent: 4, width: 30, children: [.glyphs(suppRun)])
+        renderer.draw(suppDisplay, in: context, at: CGPoint(x: 10, y: 70), foregroundColor: blackColor)
+
         #expect(Bool(true))
     }
 }

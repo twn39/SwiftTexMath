@@ -74,3 +74,37 @@ import Testing
     #expect(!result.svg.contains("<text"))
     #expect(result.svg.contains("<path"))
 }
+
+@Test func svgExportSupplementaryScalarsWithEmptyGlyphIDs() {
+    let font = MathFont(name: .latinModern, size: 20)
+    let run = GlyphRun(
+        text: "x\u{1D44E}\u{1D44F}y",
+        font: font,
+        ascent: 14,
+        descent: 4,
+        width: 40,
+        glyphIDs: []
+    )
+    let display = DisplayList(ascent: 14, descent: 4, width: 40, children: [.glyphs(run)])
+    let result = MathSVG.render(display: display)
+    let pathCount = result.svg.components(separatedBy: "<path ").count - 1
+    #expect(pathCount == 4)
+}
+
+@Test func svgExportFallbackRunUsesMonotonicPositions() throws {
+    let display = try MathRenderer().layout(latex: #"\text{中文测试} + x"#)
+    let result = MathSVG.render(display: display)
+    #expect(result.svg.contains("<path") || result.svg.contains("<text"))
+
+    // Extract translate(x ...) values from emitted glyph elements; x must advance monotonically.
+    let pattern = #"translate\(([0-9.-]+)\s+[0-9.-]+\)"#
+    let regex = try NSRegularExpression(pattern: pattern)
+    let ns = result.svg as NSString
+    let matches = regex.matches(in: result.svg, range: NSRange(location: 0, length: ns.length))
+    // Skip the root <g transform="translate(pad ...)"> wrapper at index 0.
+    let xs = matches.dropFirst().compactMap { Double(ns.substring(with: $0.range(at: 1))) }
+    #expect(xs.count >= 5)
+    for idx in 1..<xs.count {
+        #expect(xs[idx] > xs[idx - 1])
+    }
+}

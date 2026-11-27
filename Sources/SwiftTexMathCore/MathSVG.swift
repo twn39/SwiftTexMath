@@ -112,13 +112,18 @@ public enum MathSVG {
                 #"<rect width="\#(fmt(width, options))" height="\#(fmt(height, options))" fill="\#(escapeXML(bg))"/>"#
                 + "\n"
         }
-        body += emitter.fragments.joined(separator: "\n")
+        let materialized = emitter.materialize(reuseGlyphPaths: options.reuseGlyphPaths)
+        if !materialized.defs.isEmpty {
+            body = materialized.defs + "\n" + body
+        }
+        body += materialized.body
 
         var svg = ""
         if options.includeXMLDeclaration {
             svg += #"<?xml version="1.0" encoding="UTF-8"?>"# + "\n"
         }
-        svg += #"<svg xmlns="http://www.w3.org/2000/svg" width="\#(fmt(width, options))" height="\#(fmt(height, options))" viewBox="0 0 \#(fmt(width, options)) \#(fmt(height, options))">"# + "\n"
+        let xlinkNS = materialized.usesXLink ? #" xmlns:xlink="http://www.w3.org/1999/xlink""# : ""
+        svg += #"<svg xmlns="http://www.w3.org/2000/svg"\#(xlinkNS) width="\#(fmt(width, options))" height="\#(fmt(height, options))" viewBox="0 0 \#(fmt(width, options)) \#(fmt(height, options))">"# + "\n"
         svg += body + "\n"
         svg += "</svg>"
 
@@ -128,10 +133,16 @@ public enum MathSVG {
     // MARK: - Emitter
 
     private struct Emitter {
+        enum Fragment {
+            case raw(String)
+            case path(tx: CGFloat, ty: CGFloat, d: String, color: String)
+        }
+
         let fonts: any FontProviding
         let options: Options
         let maxDepth: Int
-        var fragments: [String] = []
+        var fragments: [Fragment] = []
+        var pathCounts: [String: Int] = [:]
         var depth: Int = 0
 
         init(
@@ -145,11 +156,72 @@ public enum MathSVG {
         }
 
         mutating func openGroup(transform: String) {
-            fragments.append(#"<g transform="\#(transform)">"#)
+            fragments.append(.raw(#"<g transform="\#(transform)">"#))
         }
 
         mutating func closeGroup() {
-            fragments.append("</g>")
+            fragments.append(.raw("</g>"))
+        }
+
+        mutating func appendPath(tx: CGFloat, ty: CGFloat, d: String, color: String) {
+            pathCounts[d, default: 0] += 1
+            fragments.append(.path(tx: tx, ty: ty, d: d, color: color))
+        }
+
+        func materialize(reuseGlyphPaths: Bool) -> (defs: String, body: String, usesXLink: Bool) {
+            var idByPath: [String: String] = [:]
+            var defLines: [String] = []
+
+            if reuseGlyphPaths {
+                let repeated = pathCounts.filter { $0.value >= 2 }.keys
+                if !repeated.isEmpty {
+                    let prefix = "stm-\(fnv1aHex(fragments))-"
+                    var nextID = 0
+                    for fragment in fragments {
+                        guard case .path(_, _, let d, _) = fragment else { continue }
+                        guard (pathCounts[d] ?? 0) >= 2, idByPath[d] == nil else { continue }
+                        let id = "\(prefix)\(nextID)"
+                        nextID += 1
+                        idByPath[d] = id
+                        defLines.append(#"  <path id="\#(id)" d="\#(d)"/>"#)
+                    }
+                }
+            }
+
+            var lines: [String] = []
+            lines.reserveCapacity(fragments.count)
+            for fragment in fragments {
+                switch fragment {
+                case .raw(let s):
+                    lines.append(s)
+                case .path(let tx, let ty, let d, let color):
+                    if let id = idByPath[d] {
+                        let ref = "#\(id)"
+                        lines.append(
+                            #"<g transform="translate(\#(fmt(tx)) \#(fmt(ty)))"><use href="\#(ref)" xlink:href="\#(ref)" fill="\#(escapeXML(color))"/></g>"#
+                        )
+                    } else {
+                        lines.append(
+                            #"<path transform="translate(\#(fmt(tx)) \#(fmt(ty)))" d="\#(d)" fill="\#(escapeXML(color))"/>"#
+                        )
+                    }
+                }
+            }
+
+            let defs = defLines.isEmpty ? "" : "<defs>\n" + defLines.joined(separator: "\n") + "\n</defs>"
+            return (defs, lines.joined(separator: "\n"), !defLines.isEmpty)
+        }
+
+        private func fnv1aHex(_ fragments: [Fragment]) -> String {
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+            for fragment in fragments {
+                guard case .path(_, _, let d, _) = fragment else { continue }
+                for byte in d.utf8 {
+                    hash ^= UInt64(byte)
+                    hash &*= 0x100_0000_01b3
+                }
+            }
+            return String(format: "%08x", UInt32(truncatingIfNeeded: hash ^ (hash >> 32)))
         }
 
         mutating func emit(_ display: DisplayList, origin: CGPoint, color: String) {
@@ -195,53 +267,99 @@ public enum MathSVG {
                 y: origin.y + run.position.y - run.shiftDown
             )
             let ctFont = resolveCTFont(for: run)
+
+            // Fallback runs (CJK, emoji, custom text fallback) use CTLine so font cascade,
+            // shaping, and advances match Typesetter / CGContext exactly.
+            if run.usesSystemFallback || run.fallbackFontName != nil {
+                emitCTLineGlyphs(text: run.text, base: base, ctFont: ctFont, color: color)
+                return
+            }
+
             let glyphs = resolveGlyphs(run: run, ctFont: ctFont)
             let positions = glyphPositions(run: run, glyphs: glyphs, ctFont: ctFont)
-            let utf16Array = Array(run.text.utf16)
+            let scalars = Array(run.text.unicodeScalars)
 
             for i in glyphs.indices {
                 let g = glyphs[i]
                 let p = positions[i]
-                var path: CGPath?
-                if g != 0 {
-                    path = CTFontCreatePathForGlyph(ctFont, g, nil)
-                }
-                if path == nil, i < utf16Array.count {
-                    // Extract vector path outline for fallback characters using system CTFont with cascade.
-                    let baseFont = CTFontCreateUIFontForLanguage(.system, run.font.size, nil)
-                        ?? CTFontCreateWithName("Helvetica" as CFString, run.font.size, nil)
-                    if let scalar = UnicodeScalar(utf16Array[i]) {
-                        let chString = String(scalar)
-                        let sysFont = CTFontCreateForString(baseFont, chString as CFString, CFRangeMake(0, chString.utf16.count))
-                        var chars = Array(chString.utf16)
-                        var sysGlyphs = [CGGlyph](repeating: 0, count: chars.count)
-                        CTFontGetGlyphsForCharacters(sysFont, &chars, &sysGlyphs, chars.count)
-                        if let sysGlyph = sysGlyphs.first, sysGlyph != 0 {
-                            path = CTFontCreatePathForGlyph(sysFont, sysGlyph, nil)
-                        }
-                    }
-                }
                 let tx = base.x + p.x
                 let ty = base.y + p.y
-                if let validPath = path {
-                    let d = cgPathToSVG(validPath)
+                if g != 0, let path = CTFontCreatePathForGlyph(ctFont, g, nil) {
+                    let d = cgPathToSVG(path)
                     if !d.isEmpty {
-                        fragments.append(
-                            #"<path transform="translate(\#(fmt(tx)) \#(fmt(ty)))" d="\#(d)" fill="\#(escapeXML(color))"/>"#
-                        )
+                        appendPath(tx: tx, ty: ty, d: d, color: color)
                         continue
                     }
                 }
-                // Last resort: portable `<text>` when no outline path is available.
-                if i < utf16Array.count,
-                   let scalar = UnicodeScalar(utf16Array[i]),
-                   !CharacterSet.controlCharacters.contains(scalar) {
-                    let ch = String(Character(scalar))
-                    let escaped = escapeXML(ch)
-                    let size = fmt(run.font.size)
-                    fragments.append(
-                        #"<text transform="translate(\#(fmt(tx)) \#(fmt(ty))) scale(1, -1)" font-size="\#(size)" fill="\#(escapeXML(color))" font-family="sans-serif">\#(escaped)</text>"#
+
+                // Missing glyph outline in math font: resolve single scalar via CTLine cascade.
+                let scalar: UnicodeScalar? = scalars.count == 1 ? scalars[0] : (i < scalars.count ? scalars[i] : nil)
+                if let scalar {
+                    let fallbackBaseFont = CTFontCreateUIFontForLanguage(.system, run.font.size, nil)
+                        ?? CTFontCreateWithName("Helvetica" as CFString, run.font.size, nil)
+                    emitCTLineGlyphs(
+                        text: String(scalar),
+                        base: CGPoint(x: tx, y: ty),
+                        ctFont: fallbackBaseFont,
+                        color: color
                     )
+                }
+            }
+        }
+
+        private mutating func emitCTLineGlyphs(
+            text: String,
+            base: CGPoint,
+            ctFont: CTFont,
+            color: String
+        ) {
+            guard !text.isEmpty else { return }
+            let attributed = NSAttributedString(
+                string: text,
+                attributes: [NSAttributedString.Key(kCTFontAttributeName as String): ctFont]
+            )
+            let line = CTLineCreateWithAttributedString(attributed)
+            guard let ctRuns = CTLineGetGlyphRuns(line) as? [CTRun] else { return }
+            let utf16Units = Array(text.utf16)
+
+            for ctRun in ctRuns {
+                let count = CTRunGetGlyphCount(ctRun)
+                guard count > 0 else { continue }
+                let attrs = CTRunGetAttributes(ctRun) as NSDictionary
+                let runFont = (attrs[kCTFontAttributeName as String] as! CTFont?) ?? ctFont
+
+                var glyphs = [CGGlyph](repeating: 0, count: count)
+                var positions = [CGPoint](repeating: .zero, count: count)
+                var indices = [CFIndex](repeating: 0, count: count)
+                CTRunGetGlyphs(ctRun, CFRangeMake(0, 0), &glyphs)
+                CTRunGetPositions(ctRun, CFRangeMake(0, 0), &positions)
+                CTRunGetStringIndices(ctRun, CFRangeMake(0, 0), &indices)
+
+                for i in 0..<count {
+                    let tx = base.x + positions[i].x
+                    let ty = base.y + positions[i].y
+                    let g = glyphs[i]
+                    if g != 0, let path = CTFontCreatePathForGlyph(runFont, g, nil) {
+                        let d = cgPathToSVG(path)
+                        if !d.isEmpty {
+                            appendPath(tx: tx, ty: ty, d: d, color: color)
+                            continue
+                        }
+                    }
+
+                    // Bitmap/non-outline glyph fallback (e.g. color emoji): emit portable <text>.
+                    let start = indices[i]
+                    let end = (i + 1 < count) ? indices[i + 1] : utf16Units.count
+                    if start >= 0, end > start, end <= utf16Units.count {
+                        let slice = String(decoding: utf16Units[start..<end], as: UTF16.self)
+                        if slice.unicodeScalars.contains(where: { !CharacterSet.controlCharacters.contains($0) }) {
+                            let escaped = escapeXML(slice)
+                            let size = fmt(CTFontGetSize(runFont))
+                            fragments.append(
+                                .raw(#"<text transform="translate(\#(fmt(tx)) \#(fmt(ty))) scale(1, -1)" font-size="\#(size)" fill="\#(escapeXML(color))" font-family="sans-serif">\#(escaped)</text>"#)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -349,9 +467,9 @@ public enum MathSVG {
                 let y = oy - colored.descent
                 let w = colored.width
                 let h = colored.ascent + colored.descent
-                fragments.append(
+                fragments.append(.raw(
                     #"<rect x="\#(fmt(x))" y="\#(fmt(y))" width="\#(fmt(w))" height="\#(fmt(h))" fill="\#(escapeXML(css))"/>"#
-                )
+                ))
                 emit(colored.inner, origin: CGPoint(x: ox, y: oy), color: color)
             } else {
                 emit(colored.inner, origin: CGPoint(x: ox, y: oy), color: css)
@@ -420,9 +538,9 @@ public enum MathSVG {
                 let y = origin.y + bot - pad
                 let rw = w + 2 * pad
                 let rh = top - bot + 2 * pad
-                fragments.append(
+                fragments.append(.raw(
                     #"<rect x="\#(fmt(x))" y="\#(fmt(y))" width="\#(fmt(rw))" height="\#(fmt(rh))" fill="none" stroke="\#(escapeXML(color))" stroke-width="\#(fmt(t))"/>"#
-                )
+                ))
             }
         }
 
@@ -449,9 +567,9 @@ public enum MathSVG {
             thickness: CGFloat,
             color: String
         ) {
-            fragments.append(
+            fragments.append(.raw(
                 #"<line x1="\#(fmt(x1))" y1="\#(fmt(y1))" x2="\#(fmt(x2))" y2="\#(fmt(y2))" stroke="\#(escapeXML(color))" stroke-width="\#(fmt(thickness))" stroke-linecap="butt"/>"#
-            )
+            ))
         }
 
         func resolveCTFont(for run: GlyphRun) -> CTFont {
@@ -472,10 +590,7 @@ public enum MathSVG {
             if !run.glyphIDs.isEmpty, !run.usesSystemFallback, run.fallbackFontName == nil {
                 return run.glyphIDs.map { CGGlyph($0) }
             }
-            var chars = Array(run.text.utf16)
-            var resolved = [CGGlyph](repeating: 0, count: chars.count)
-            CTFontGetGlyphsForCharacters(ctFont, &chars, &resolved, chars.count)
-            return resolved
+            return ctFont.resolveGlyphs(for: run.text)
         }
 
         func glyphPositions(run: GlyphRun, glyphs: [CGGlyph], ctFont: CTFont) -> [CGPoint] {

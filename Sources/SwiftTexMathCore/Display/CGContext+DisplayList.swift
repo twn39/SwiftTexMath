@@ -247,10 +247,7 @@ extension CGContext {
         if !run.glyphIDs.isEmpty, !run.usesSystemFallback, run.fallbackFontName == nil {
             glyphs = run.glyphIDs.map { CGGlyph($0) }
         } else {
-            var chars = Array(run.text.utf16)
-            var resolved = [CGGlyph](repeating: 0, count: chars.count)
-            CTFontGetGlyphsForCharacters(ctFont, &chars, &resolved, chars.count)
-            glyphs = resolved
+            glyphs = ctFont.resolveGlyphs(for: run.text)
         }
 
         var positions = [CGPoint](repeating: .zero, count: glyphs.count)

@@ -41,11 +41,19 @@ final class ExportExtensionTests: XCTestCase {
 
     func testMathSVGReuseGlyphPathsOption() throws {
         let latex = "1 + 1 + 1"
-        let options = MathSVG.Options(reuseGlyphPaths: true)
-        let result = try MathSVG.render(latex: latex, options: options)
+        let reused = try MathSVG.render(latex: latex, options: MathSVG.Options(reuseGlyphPaths: true))
+        let inlineOnly = try MathSVG.render(latex: latex, options: MathSVG.Options(reuseGlyphPaths: false))
 
-        XCTAssertFalse(result.svg.isEmpty)
-        XCTAssertGreaterThan(result.size.width, 0)
+        XCTAssertTrue(reused.svg.contains("<defs>"))
+        XCTAssertTrue(reused.svg.contains(#"xmlns:xlink="http://www.w3.org/1999/xlink""#))
+        XCTAssertTrue(reused.svg.contains(#"<path id="stm-"#))
+        XCTAssertTrue(reused.svg.contains(#"<g transform="translate("#))
+        XCTAssertTrue(reused.svg.contains(##"<use href="#stm-"##))
+        XCTAssertTrue(reused.svg.contains(##"xlink:href="#stm-"##))
+        XCTAssertGreaterThan(reused.size.width, 0)
+
+        XCTAssertFalse(inlineOnly.svg.contains("<defs>"))
+        XCTAssertFalse(inlineOnly.svg.contains("<use "))
     }
 
     // MARK: - FontMetrics Helper Tests

@@ -76,55 +76,7 @@ public struct FontMetrics: Sendable, FontMetricsProtocol {
     }
 
     public func glyphs(for text: String) -> [CGGlyph] {
-        guard !text.isEmpty else { return [] }
-        let utf16Count = text.utf16.count
-        let scalarCount = text.unicodeScalars.count
-
-        // Fast path: all BMP scalars (1 UTF-16 code unit == 1 glyph slot), zero extra allocations.
-        if utf16Count == scalarCount {
-            return withUnsafeTemporaryAllocation(of: UniChar.self, capacity: utf16Count) { chars in
-                var i = 0
-                for unit in text.utf16 {
-                    chars[i] = unit
-                    i += 1
-                }
-                return [CGGlyph](unsafeUninitializedCapacity: utf16Count) { glyphs, initializedCount in
-                    _ = CTFontGetGlyphsForCharacters(
-                        ctFont,
-                        chars.baseAddress!,
-                        glyphs.baseAddress!,
-                        utf16Count
-                    )
-                    initializedCount = utf16Count
-                }
-            }
-        }
-
-        // Supplementary planes (>= U+10000): surrogate pairs occupy 2 UTF-16 code units,
-        // with CTFont writing the glyph at index i and 0 at the trailing surrogate i+1.
-        return withUnsafeTemporaryAllocation(of: UniChar.self, capacity: utf16Count) { chars in
-            var i = 0
-            for unit in text.utf16 {
-                chars[i] = unit
-                i += 1
-            }
-            return withUnsafeTemporaryAllocation(of: CGGlyph.self, capacity: utf16Count) { rawGlyphs in
-                _ = CTFontGetGlyphsForCharacters(
-                    ctFont,
-                    chars.baseAddress!,
-                    rawGlyphs.baseAddress!,
-                    utf16Count
-                )
-                var result: [CGGlyph] = []
-                result.reserveCapacity(scalarCount)
-                var offset = 0
-                for scalar in text.unicodeScalars {
-                    result.append(rawGlyphs[offset])
-                    offset += scalar.utf16.count
-                }
-                return result
-            }
-        }
+        ctFont.resolveGlyphs(for: text)
     }
 
     public func glyphName(for glyph: CGGlyph) -> String {
@@ -705,4 +657,56 @@ public struct FontMetrics: Sendable, FontMetricsProtocol {
 
     /// Suggested extra leading between math lines (wrap / multi-line).
     public var mathLeading: CGFloat { constant(named: "MathLeading") }
+}
+
+extension CTFont {
+    /// Resolve one `CGGlyph` per `UnicodeScalar` (BMP stack fast-path; skips trailing UTF-16 surrogate 0-slots).
+    func resolveGlyphs(for text: String) -> [CGGlyph] {
+        guard !text.isEmpty else { return [] }
+        let utf16Count = text.utf16.count
+        let scalarCount = text.unicodeScalars.count
+
+        if utf16Count == scalarCount {
+            return withUnsafeTemporaryAllocation(of: UniChar.self, capacity: utf16Count) { chars in
+                var i = 0
+                for unit in text.utf16 {
+                    chars[i] = unit
+                    i += 1
+                }
+                return [CGGlyph](unsafeUninitializedCapacity: utf16Count) { glyphs, initializedCount in
+                    _ = CTFontGetGlyphsForCharacters(
+                        self,
+                        chars.baseAddress!,
+                        glyphs.baseAddress!,
+                        utf16Count
+                    )
+                    initializedCount = utf16Count
+                }
+            }
+        }
+
+        return withUnsafeTemporaryAllocation(of: UniChar.self, capacity: utf16Count) { chars in
+            var i = 0
+            for unit in text.utf16 {
+                chars[i] = unit
+                i += 1
+            }
+            return withUnsafeTemporaryAllocation(of: CGGlyph.self, capacity: utf16Count) { rawGlyphs in
+                _ = CTFontGetGlyphsForCharacters(
+                    self,
+                    chars.baseAddress!,
+                    rawGlyphs.baseAddress!,
+                    utf16Count
+                )
+                var result: [CGGlyph] = []
+                result.reserveCapacity(scalarCount)
+                var offset = 0
+                for scalar in text.unicodeScalars {
+                    result.append(rawGlyphs[offset])
+                    offset += scalar.utf16.count
+                }
+                return result
+            }
+        }
+    }
 }
