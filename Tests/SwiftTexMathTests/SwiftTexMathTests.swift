@@ -94,6 +94,18 @@ func mathViewConstructible() {
     #expect(res2.isSuccess)
 }
 
+@Test func displayProviderWrapsDisplayStyleOnly() throws {
+    let font = MathFont(name: .latinModern, size: 18)
+    let latex = #"a = b = c = d = e = f"#
+    let natural = try DisplayProvider.display(for: latex, font: font, style: .display, proposedWidth: 0).get()
+    let wrapped = try DisplayProvider.display(for: latex, font: font, style: .display, proposedWidth: 60).get()
+    let inlineText = try DisplayProvider.display(for: latex, font: font, style: .text, proposedWidth: 60).get()
+
+    #expect(wrapped.width <= 61)
+    #expect(wrapped.ascent + wrapped.descent > natural.ascent + natural.descent)
+    #expect(inlineText.width > 61)
+}
+
 extension Result {
     var isSuccess: Bool {
         if case .success = self { return true }

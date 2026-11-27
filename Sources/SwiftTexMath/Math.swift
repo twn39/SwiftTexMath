@@ -1,13 +1,6 @@
 import SwiftUI
 import SwiftTexMathCore
 
-#if canImport(UIKit)
-import UIKit
-#endif
-#if canImport(AppKit)
-import AppKit
-#endif
-
 /// SwiftUI view that renders a LaTeX math expression.
 ///
 /// ```swift
@@ -16,12 +9,12 @@ import AppKit
 ///   .mathTypesettingStyle(.display)
 /// ```
 public struct Math: View {
+    @Environment(\.self) private var environment
     @Environment(\.mathFont) private var font
     @Environment(\.mathTypesettingStyle) private var typesettingStyle
     @Environment(\.mathRenderingMode) private var renderingMode
     @Environment(\.mathFonts) private var fonts
     @Environment(\.mathTextFallbackFontName) private var textFallbackFontName
-    @Environment(\.colorScheme) private var colorScheme
 
     private let latex: String
 
@@ -50,11 +43,7 @@ public struct Math: View {
                     let color: Color = {
                         switch renderingMode {
                         case .monochrome:
-                            // Resolve .primary to a concrete color using the environment's
-                            // colorScheme. This avoids NSColor(Color.primary).cgColor which
-                            // defaults to white in ImageRenderer's windowless offscreen
-                            // context where NSAppearance is unavailable.
-                            return colorScheme == .dark ? .white : .black
+                            return .primary
                         case .multicolor(let base):
                             return base
                         }
@@ -62,7 +51,7 @@ public struct Math: View {
                     context.draw(
                         display,
                         in: CGRect(origin: .zero, size: size),
-                        color: color,
+                        cgColor: color.resolve(in: environment).cgColor,
                         fonts: fonts
                     )
                 case .failure(let error):
@@ -197,7 +186,7 @@ extension GraphicsContext {
     fileprivate func draw(
         _ display: DisplayList,
         in rect: CGRect,
-        color: Color,
+        cgColor: CGColor,
         fonts: any FontProviding
     ) {
         withCGContext { cg in
@@ -217,21 +206,8 @@ extension GraphicsContext {
             ))
             cg.translateBy(x: rect.minX, y: rect.minY + display.ascent)
             cg.scaleBy(x: 1, y: -1)
-            let cgColor = color.resolveCGColor()
             cg.draw(display, at: .zero, foregroundColor: cgColor, fonts: fonts)
             cg.restoreGState()
         }
-    }
-}
-
-extension Color {
-    fileprivate func resolveCGColor() -> CGColor {
-        #if canImport(UIKit)
-        return UIColor(self).cgColor
-        #elseif canImport(AppKit)
-        return NSColor(self).cgColor
-        #else
-        return CGColor(gray: 0, alpha: 1)
-        #endif
     }
 }

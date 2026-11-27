@@ -14,10 +14,14 @@ enum WrapLayout {
         env: MathEnvironment,
         metrics: FontMetrics,
         fonts: any FontProviding,
+        depth: Int = 0,
         equationCounter: EquationCounter? = nil,
         labelMap: EquationLabelMap? = nil,
         makeNode: (MathAtom, LayoutContext) -> DisplayNode
     ) -> DisplayList {
+        if depth > env.maxRecursionDepth {
+            return DisplayList()
+        }
         let maxWidth = env.maxWidth
         let styleFont = MathFont(name: env.font.name, size: metrics.styleFontSize(baseSize: env.font.size, style: env.style))
         let styleMetrics = fonts.metrics(for: styleFont) ?? metrics
@@ -70,6 +74,7 @@ enum WrapLayout {
                             env: childEnv,
                             metrics: styleMetrics,
                             fonts: fonts,
+                            depth: depth,
                             equationCounter: equationCounter,
                             labelMap: labelMap
                         )
@@ -104,6 +109,7 @@ enum WrapLayout {
                     env: childEnv,
                     metrics: styleMetrics,
                     fonts: fonts,
+                    depth: depth,
                     equationCounter: equationCounter,
                     labelMap: labelMap
                 )
@@ -120,7 +126,7 @@ enum WrapLayout {
            !items.isEmpty,
            let counter = equationCounter {
             let auto = MathAtom.Tag(
-                contents: Typesetter.numberList(counter.takeString()),
+                contents: EquationNumbering.numberList(counter.takeString()),
                 parenthesize: true
             )
             var childEnv = env
@@ -129,11 +135,12 @@ enum WrapLayout {
                 env: childEnv,
                 metrics: styleMetrics,
                 fonts: fonts,
+                depth: depth,
                 equationCounter: equationCounter,
                 labelMap: labelMap
             )
             pendingTag = .list(
-                Typesetter.makeTagDisplay(auto, env: childEnv, typeset: ctx.childTypesetter())
+                EquationNumbering.makeTagDisplay(auto, env: childEnv, typeset: ctx.childTypesetter())
             )
         }
 

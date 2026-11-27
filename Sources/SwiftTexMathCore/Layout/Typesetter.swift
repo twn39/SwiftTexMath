@@ -64,6 +64,7 @@ public enum Typesetter {
                 env: env,
                 metrics: metrics,
                 fonts: fonts,
+                depth: depth,
                 equationCounter: equationCounter,
                 labelMap: labelMap,
                 makeNode: { atom, ctx in makeNode(for: atom, ctx: ctx) }
@@ -184,11 +185,11 @@ public enum Typesetter {
             let bare = counter.takeString()
             pendingTagBare = bare
             let auto = MathAtom.Tag(
-                contents: numberList(bare),
+                contents: EquationNumbering.numberList(bare),
                 parenthesize: true
             )
             pendingTag = .list(
-                makeTagDisplay(auto, env: env, typeset: layoutCtx(env).childTypesetter())
+                EquationNumbering.makeTagDisplay(auto, env: env, typeset: layoutCtx(env).childTypesetter())
             )
         }
 
@@ -218,92 +219,6 @@ public enum Typesetter {
         }
 
         return DisplayList(ascent: ascent, descent: descent, width: x, children: children)
-    }
-
-    /// Characters for auto equation numbers as ordinary atoms.
-    static func numberList(_ string: String) -> MathList {
-        var list = MathList()
-        for ch in string {
-            list.append(MathAtom.ordinary(String(ch)))
-        }
-        return list
-    }
-
-    /// Digits for auto equation numbers as ordinary atoms.
-    static func numberList(_ value: Int) -> MathList {
-        numberList(String(value))
-    }
-
-    /// Outer amsmath-like envs that receive equation numbers (not inner `aligned` / `gathered` / `split`).
-    static func tableEnvironmentAutoNumbers(_ name: String) -> Bool {
-        switch name {
-        case "align", "gather", "eqnarray", "equation", "multline":
-            return true
-        default:
-            return false
-        }
-    }
-
-    /// Envs that number even when ``MathEnvironment/numberEquations`` is false (TeX default for outer displays).
-    static func tableEnvironmentForcesNumbering(_ name: String) -> Bool {
-        tableEnvironmentAutoNumbers(name)
-    }
-
-    /// Scan a table row's cells for explicit `\tag` / `\notag` (last wins).
-    static func rowTagPolicy(cells: [MathList]) -> (suppress: Bool, explicitTag: MathAtom.Tag?) {
-        var suppress = false
-        var explicit: MathAtom.Tag?
-        for cell in cells {
-            for atom in cell.atoms {
-                if case .tag(let tag) = atom.payload {
-                    if tag.suppress {
-                        suppress = true
-                        explicit = nil
-                    } else {
-                        suppress = false
-                        explicit = tag
-                    }
-                }
-            }
-        }
-        return (suppress, explicit)
-    }
-
-    /// Drop top-level `\tag` / `\notag` atoms so multi-line envs can place labels at row end.
-    static func strippingTags(from list: MathList) -> MathList {
-        MathList(atoms: list.atoms.filter { atom in
-            switch atom.payload {
-            case .tag, .label:
-                return false
-            default:
-                return true
-            }
-        })
-    }
-
-    /// Collect `\label{…}` names on a table row (top-level cells only).
-    static func rowLabelNames(cells: [MathList]) -> [String] {
-        var names: [String] = []
-        for cell in cells {
-            for atom in cell.atoms {
-                if case .label(let name) = atom.payload {
-                    names.append(name)
-                }
-            }
-        }
-        return names
-    }
-
-    /// Whether a multi-line / equation-like table should hoist tags to the row margin.
-    static func tableEnvironmentHoistsTags(_ name: String) -> Bool {
-        if tableEnvironmentAutoNumbers(name) { return true }
-        switch name {
-        case "aligned", "gathered", "split", "alignedat", "alignat",
-             "flalign", "flalign*", "align*", "gather*", "multline*", "equation*":
-            return true
-        default:
-            return false
-        }
     }
 
     // MARK: - Nodes
@@ -395,7 +310,7 @@ public enum Typesetter {
             if tag.suppress {
                 base = .list(DisplayList())
             } else {
-                base = .list(makeTagDisplay(tag, env: env, typeset: typesetChild))
+                base = .list(EquationNumbering.makeTagDisplay(tag, env: env, typeset: typesetChild))
             }
         case .label:
             return .list(DisplayList())
@@ -480,32 +395,6 @@ public enum Typesetter {
                 italicCorrection: italic
             )
         )
-    }
-
-    /// Upright tag body, optionally parenthesized (`\tag` vs `\tag*`).
-    static func makeTagDisplay(
-        _ tag: MathAtom.Tag,
-        env: MathEnvironment,
-        typeset: (MathList, MathEnvironment) -> DisplayList
-    ) -> DisplayList {
-        if tag.suppress {
-            return DisplayList()
-        }
-        var body = MathList()
-        if tag.parenthesize {
-            body.append(MathAtom.ordinary("("))
-        }
-        for atom in tag.contents.atoms {
-            body.append(atom)
-        }
-        if tag.parenthesize {
-            body.append(MathAtom.ordinary(")"))
-        }
-        // Never auto-number inside a tag body (would recurse infinitely).
-        var tagEnv = env.with(variant: .upright)
-        tagEnv.numberEquations = false
-        tagEnv.maxWidth = 0
-        return typeset(body, tagEnv)
     }
 
     /// Upright text run for resolved `\ref` / `\eqref` markers.

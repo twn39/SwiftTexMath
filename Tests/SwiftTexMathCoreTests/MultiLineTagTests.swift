@@ -52,7 +52,7 @@ private func nodeCount(_ display: DisplayList) -> Int {
     list.append(MathAtom.ordinary("a"))
     list.append(MathAtom(kind: .ordinary, payload: .tag(.init(contents: MathList(atoms: [MathAtom.ordinary("1")])))))
     list.append(MathAtom.ordinary("b"))
-    let stripped = Typesetter.strippingTags(from: list)
+    let stripped = EquationNumbering.strippingTags(from: list)
     #expect(stripped.atoms.count == 2)
     #expect(stripped.atoms[0].nucleus == "a")
     #expect(stripped.atoms[1].nucleus == "b")
@@ -135,10 +135,10 @@ private func nodeCount(_ display: DisplayList) -> Int {
 
 @Test func pmatrixDoesNotHoistTagsLikeAlign() throws {
     // Matrix envs keep tags in-cell (not equation rows).
-    #expect(!Typesetter.tableEnvironmentHoistsTags("pmatrix"))
-    #expect(Typesetter.tableEnvironmentHoistsTags("aligned"))
-    #expect(Typesetter.tableEnvironmentHoistsTags("gather"))
-    #expect(Typesetter.tableEnvironmentHoistsTags("split"))
+    #expect(!EquationNumbering.tableEnvironmentHoistsTags("pmatrix"))
+    #expect(EquationNumbering.tableEnvironmentHoistsTags("aligned"))
+    #expect(EquationNumbering.tableEnvironmentHoistsTags("gather"))
+    #expect(EquationNumbering.tableEnvironmentHoistsTags("split"))
 }
 
 // MARK: - Geometry / clearance-ish invariants

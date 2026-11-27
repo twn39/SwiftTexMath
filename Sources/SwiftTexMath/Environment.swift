@@ -22,18 +22,6 @@ public enum RenderingMode: Sendable, Hashable {
     public static let multicolor = RenderingMode.multicolor(base: .primary)
 }
 
-private enum MathFontKey: EnvironmentKey {
-    static let defaultValue = MathFont(name: .latinModern, size: 20)
-}
-
-private enum MathTypesettingStyleKey: EnvironmentKey {
-    static let defaultValue = TypesettingStyle.display
-}
-
-private enum MathRenderingModeKey: EnvironmentKey {
-    static let defaultValue = RenderingMode.monochrome
-}
-
 /// Box so SwiftUI environment can store an existential `FontProviding`.
 private struct MathFontsBox: @unchecked Sendable {
     var fonts: any FontProviding
@@ -43,36 +31,17 @@ private enum MathFontsKey: EnvironmentKey {
     static let defaultValue = MathFontsBox(fonts: FontRegistry.shared)
 }
 
-private enum MathTextFallbackFontKey: EnvironmentKey {
-    static let defaultValue: String? = nil
-}
-
 extension EnvironmentValues {
-    public var mathFont: MathFont {
-        get { self[MathFontKey.self] }
-        set { self[MathFontKey.self] = newValue }
-    }
-
-    public var mathTypesettingStyle: TypesettingStyle {
-        get { self[MathTypesettingStyleKey.self] }
-        set { self[MathTypesettingStyleKey.self] = newValue }
-    }
-
-    public var mathRenderingMode: RenderingMode {
-        get { self[MathRenderingModeKey.self] }
-        set { self[MathRenderingModeKey.self] = newValue }
-    }
+    @Entry public var mathFont: MathFont = MathFont(name: .latinModern, size: 20)
+    @Entry public var mathTypesettingStyle: TypesettingStyle = .display
+    @Entry public var mathRenderingMode: RenderingMode = .monochrome
+    /// Optional PostScript font name used when the math font lacks a glyph (CJK / emoji).
+    @Entry public var mathTextFallbackFontName: String? = nil
 
     /// Font metrics provider used by ``Math`` layout/draw (defaults to ``FontRegistry/shared``).
     public var mathFonts: any FontProviding {
         get { self[MathFontsKey.self].fonts }
         set { self[MathFontsKey.self] = MathFontsBox(fonts: newValue) }
-    }
-
-    /// Optional PostScript font name used when the math font lacks a glyph (CJK / emoji).
-    public var mathTextFallbackFontName: String? {
-        get { self[MathTextFallbackFontKey.self] }
-        set { self[MathTextFallbackFontKey.self] = newValue }
     }
 }
 

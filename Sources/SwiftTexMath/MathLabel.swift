@@ -91,8 +91,20 @@ open class MathLabel: MathLabelView {
     /// When true (default), the context menu / edit menu includes “Copy LaTeX”.
     public var allowsCopyingLatex: Bool = true
 
+    private struct LayoutKey: Equatable {
+        var latex: String
+        var mathFont: MathFont
+        var typesettingStyle: TypesettingStyle
+        var maxWidth: CGFloat
+        var textFallbackFontName: String?
+        var fontProviderID: ObjectIdentifier
+    }
+
+    private var lastLayoutKey: LayoutKey?
+
     #if canImport(UIKit) && !os(watchOS)
     private let errorLabel = UILabel()
+    private var editMenuInteraction: UIEditMenuInteraction?
     #elseif canImport(AppKit)
     private let errorLabel = NSTextField(labelWithString: "")
     #endif
@@ -115,7 +127,9 @@ open class MathLabel: MathLabelView {
         isAccessibilityElement = true
         accessibilityTraits = .staticText
         isUserInteractionEnabled = true
-        addInteraction(UIEditMenuInteraction(delegate: self))
+        let interaction = UIEditMenuInteraction(delegate: self)
+        addInteraction(interaction)
+        editMenuInteraction = interaction
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPressForCopy(_:)))
         addGestureRecognizer(longPress)
         errorLabel.textColor = .systemRed
@@ -175,6 +189,7 @@ open class MathLabel: MathLabelView {
     }
 
     private func invalidateMath() {
+        lastLayoutKey = nil
         relayout()
         updateAccessibilityLabel()
         invalidateIntrinsicContentSizePlatform()
@@ -196,11 +211,32 @@ open class MathLabel: MathLabelView {
         )
     }
 
+    private func fontProviderID() -> ObjectIdentifier {
+        if type(of: fonts) is AnyObject.Type {
+            return ObjectIdentifier(fonts as AnyObject)
+        }
+        return ObjectIdentifier(type(of: fonts))
+    }
+
     private func relayout(for size: CGSize? = nil) {
+        let layoutSize = size ?? bounds.size
+        let maxWidth = effectiveMaxWidth(for: layoutSize)
+        let key = LayoutKey(
+            latex: latex,
+            mathFont: mathFont,
+            typesettingStyle: typesettingStyle,
+            maxWidth: maxWidth,
+            textFallbackFontName: textFallbackFontName,
+            fontProviderID: fontProviderID()
+        )
+        if lastLayoutKey == key, (displayList != nil || parseError != nil) {
+            return
+        }
+        lastLayoutKey = key
+
         parseError = nil
         displayList = nil
-        let layoutSize = size ?? bounds.size
-        let env = makeEnvironment(maxWidth: effectiveMaxWidth(for: layoutSize))
+        let env = makeEnvironment(maxWidth: maxWidth)
         do {
             displayList = try MathRenderer(environment: env, fonts: fonts).layout(latex: latex)
             #if canImport(UIKit) && !os(watchOS)
@@ -313,14 +349,6 @@ open class MathLabel: MathLabelView {
     public override func layout() {
         super.layout()
         relayout(for: bounds.size)
-        let inset = NSEdgeInsets(
-            top: contentInsets.top,
-            left: contentInsets.leading,
-            bottom: contentInsets.bottom,
-            right: contentInsets.trailing
-        )
-        errorLabel.frame = bounds.insetBy(dx: inset.left, dy: inset.top).integral
-        // Approximate insets for error label.
         errorLabel.frame = CGRect(
             x: bounds.minX + contentInsets.leading,
             y: bounds.minY + contentInsets.top,
@@ -380,20 +408,17 @@ open class MathLabel: MathLabelView {
     #if canImport(UIKit) && !os(watchOS)
     @objc private func handleLongPressForCopy(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began, allowsCopyingLatex, !latex.isEmpty else { return }
-        becomeFirstResponder()
-        let menu = UIMenuController.shared
-        menu.menuItems = [UIMenuItem(title: "Copy LaTeX", action: #selector(copyLatexAction))]
-        menu.showMenu(from: self, rect: bounds)
-    }
-
-    @objc private func copyLatexAction() {
-        _ = copyLatexToPasteboard()
+        let configuration = UIEditMenuConfiguration(
+            identifier: nil,
+            sourcePoint: gesture.location(in: self)
+        )
+        editMenuInteraction?.presentEditMenu(with: configuration)
     }
 
     public override var canBecomeFirstResponder: Bool { allowsCopyingLatex }
 
     public override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(copy(_:)) || action == #selector(copyLatexAction) {
+        if action == #selector(copy(_:)) {
             return allowsCopyingLatex && !latex.isEmpty
         }
         return super.canPerformAction(action, withSender: sender)

@@ -6,81 +6,69 @@ extension DisplayList {
     /// Concatenates glyph run text in tree order. Structural nodes (rules, empty boxes)
     /// contribute nothing. Prefer the original LaTeX string for screen readers when available.
     public var accessibilityPlainText: String {
-        var visitor = PlainTextVisitor()
-        return accept(&visitor).trimmingCharacters(in: .whitespacesAndNewlines)
+        DisplayAccessibilityText.extract(from: self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
 extension DisplayNode {
     /// See ``DisplayList/accessibilityPlainText``.
     public var accessibilityPlainText: String {
-        var visitor = PlainTextVisitor()
-        return accept(&visitor).trimmingCharacters(in: .whitespacesAndNewlines)
+        DisplayAccessibilityText.extract(from: self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
-private struct PlainTextVisitor: DisplayNodeVisitor {
-    mutating func visit(list: DisplayList) -> String {
-        list.children.map { node in
-            var v = PlainTextVisitor()
-            return node.accept(&v)
-        }.joined()
-    }
-
-    mutating func visit(glyphs: GlyphRun) -> String {
-        glyphs.text
-    }
-
-    mutating func visit(fraction: FractionDisplay) -> String {
-        let num = fraction.numerator.accessibilityPlainText
-        let den = fraction.denominator.accessibilityPlainText
-        return "(\(num))/(\(den))"
-    }
-
-    mutating func visit(radical: RadicalDisplay) -> String {
-        let body = radical.radicand.accessibilityPlainText
-        if let degree = radical.degree {
-            let d = degree.accessibilityPlainText
-            return "root(\(d),\(body))"
+private enum DisplayAccessibilityText {
+    static func extract(from list: DisplayList) -> String {
+        var result = ""
+        for child in list.children {
+            result += extract(from: child)
         }
-        return "sqrt(\(body))"
+        return result
     }
 
-    mutating func visit(line: LineDisplay) -> String {
-        line.inner.accessibilityPlainText
-    }
-
-    mutating func visit(largeOperator: LargeOperatorDisplay) -> String {
-        var parts = [largeOperator.nucleus.text]
-        if let upper = largeOperator.upperLimit {
-            parts.append("^(\(upper.accessibilityPlainText))")
+    static func extract(from node: DisplayNode) -> String {
+        switch node {
+        case .list(let list):
+            return extract(from: list)
+        case .glyphs(let glyphs):
+            return glyphs.text
+        case .fraction(let fraction):
+            return "(\(extract(from: fraction.numerator)))/(\(extract(from: fraction.denominator)))"
+        case .radical(let radical):
+            let body = extract(from: radical.radicand)
+            if let degree = radical.degree {
+                return "root(\(extract(from: degree)),\(body))"
+            }
+            return "sqrt(\(body))"
+        case .line(let line):
+            return extract(from: line.inner)
+        case .largeOperator(let op):
+            var result = op.nucleus.text
+            if let upper = op.upperLimit {
+                result += "^(\(extract(from: upper)))"
+            }
+            if let lower = op.lowerLimit {
+                result += "_(\(extract(from: lower)))"
+            }
+            return result
+        case .colored(let colored):
+            return extract(from: colored.inner)
+        case .rule:
+            return ""
+        case .box(let box):
+            return box.drawChild ? extract(from: box.child) : ""
+        case .stack(let stack):
+            var result = ""
+            if let over = stack.over {
+                result += extract(from: over)
+            }
+            result += extract(from: stack.base)
+            if let under = stack.under {
+                result += extract(from: under)
+            }
+            return result
         }
-        if let lower = largeOperator.lowerLimit {
-            parts.append("_(\(lower.accessibilityPlainText))")
-        }
-        return parts.joined()
-    }
-
-    mutating func visit(colored: ColoredDisplay) -> String {
-        colored.inner.accessibilityPlainText
-    }
-
-    mutating func visit(rule: RuleDisplay) -> String {
-        ""
-    }
-
-    mutating func visit(box: BoxDisplay) -> String {
-        box.drawChild ? box.child.accessibilityPlainText : ""
-    }
-
-    mutating func visit(stack: StackDisplay) -> String {
-        var parts = [stack.base.accessibilityPlainText]
-        if let over = stack.over {
-            parts.insert(over.accessibilityPlainText, at: 0)
-        }
-        if let under = stack.under {
-            parts.append(under.accessibilityPlainText)
-        }
-        return parts.joined()
     }
 }

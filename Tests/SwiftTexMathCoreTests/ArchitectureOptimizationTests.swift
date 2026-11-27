@@ -165,4 +165,32 @@ final class ArchitectureOptimizationTests: XCTestCase {
         XCTAssertFalse(display.children.isEmpty)
         XCTAssertGreaterThan(display.width, 0)
     }
+
+    func testWrapLayoutGuardsMaxRecursionDepth() throws {
+        let list = try MathParser.parse("\\frac{1}{2} + \\frac{3}{4}")
+        let cappedEnv = MathEnvironment(maxWidth: 120, maxRecursionDepth: 0)
+
+        let display = MathRenderer(environment: cappedEnv).layout(list)
+        let lineNodes = display.children.flatMap { node -> [DisplayNode] in
+            if case .list(let line) = node { return line.children }
+            return [node]
+        }
+        let fractions = lineNodes.compactMap { node -> FractionDisplay? in
+            if case .fraction(let frac) = node { return frac }
+            return nil
+        }
+        XCTAssertEqual(fractions.count, 2)
+        for frac in fractions {
+            XCTAssertEqual(frac.numerator.children.count, 0)
+            XCTAssertEqual(frac.denominator.children.count, 0)
+        }
+    }
+
+    func testFontMetricsGlyphsHandlesSupplementaryScalars() throws {
+        let metrics = try XCTUnwrap(FontRegistry.shared.metrics(for: MathFont(name: .latinModern, size: 20)))
+        let text = "x\u{1D44E}\u{1D44F}y" // BMP + 2 mathematical italic supplementary scalars + BMP
+        let glyphs = metrics.glyphs(for: text)
+        XCTAssertEqual(glyphs.count, 4)
+        XCTAssertTrue(glyphs.allSatisfy { $0 != 0 })
+    }
 }

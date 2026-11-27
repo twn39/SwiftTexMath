@@ -11,14 +11,14 @@ enum TableLayout {
         equationCounter: EquationCounter? = nil,
         labelMap: EquationLabelMap? = nil
     ) -> DisplayNode {
-        let hoistTags = Typesetter.tableEnvironmentHoistsTags(table.environment)
+        let hoistTags = EquationNumbering.tableEnvironmentHoistsTags(table.environment)
         let wantsNumbers =
-            Typesetter.tableEnvironmentAutoNumbers(table.environment)
+            EquationNumbering.tableEnvironmentAutoNumbers(table.environment)
             && (
                 env.numberEquations
-                    || Typesetter.tableEnvironmentForcesNumbering(table.environment)
+                    || EquationNumbering.tableEnvironmentForcesNumbering(table.environment)
             )
-            && (env.style == .display || Typesetter.tableEnvironmentForcesNumbering(table.environment))
+            && (env.style == .display || EquationNumbering.tableEnvironmentForcesNumbering(table.environment))
         let tableNumbers = wantsNumbers && equationCounter != nil
 
         var cellEnv: MathEnvironment
@@ -35,11 +35,11 @@ enum TableLayout {
 
         // Strip `\tag` / `\notag` from cells so labels can sit at the row margin.
         let rowPolicies: [(suppress: Bool, explicitTag: MathAtom.Tag?)] = table.rows.map {
-            Typesetter.rowTagPolicy(cells: $0)
+            EquationNumbering.rowTagPolicy(cells: $0)
         }
         let bodyRows: [[MathList]] = table.rows.map { row in
             guard hoistTags else { return row }
-            return row.map { Typesetter.strippingTags(from: $0) }
+            return row.map { EquationNumbering.strippingTags(from: $0) }
         }
         let cells = bodyRows.enumerated().map { (r, row) in
             if table.fullWidthRows.contains(r) {
@@ -164,19 +164,19 @@ enum TableLayout {
                     let bare = counter.takeString()
                     bareMarker = bare
                     tagSpec = MathAtom.Tag(
-                        contents: Typesetter.numberList(bare),
+                        contents: EquationNumbering.numberList(bare),
                         parenthesize: true
                     )
                 } else {
                     tagSpec = nil
                 }
                 if let bare = bareMarker, !bare.isEmpty, let labelMap, r < table.rows.count {
-                    for name in Typesetter.rowLabelNames(cells: table.rows[r]) {
+                    for name in EquationNumbering.rowLabelNames(cells: table.rows[r]) {
                         labelMap.bind(name, to: bare)
                     }
                 }
                 guard let tagSpec else { continue }
-                let tagDisplay = Typesetter.makeTagDisplay(tagSpec, env: cellEnv, typeset: typeset)
+                let tagDisplay = EquationNumbering.makeTagDisplay(tagSpec, env: cellEnv, typeset: typeset)
                 rowTags[r] = tagDisplay
                 rowAscent[r] = max(rowAscent[r], tagDisplay.ascent)
                 rowDescent[r] = max(rowDescent[r], tagDisplay.descent)

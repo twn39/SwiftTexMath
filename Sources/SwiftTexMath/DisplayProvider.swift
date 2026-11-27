@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import SwiftTexMathCore
 
@@ -15,23 +16,20 @@ enum DisplayProvider {
         var textFallbackFontName: String?
     }
 
-    private final class LRUCache<Key: Hashable, Value>: @unchecked Sendable {
-        private final class Node {
-            let key: Key
+    private final class LRUCache<Key: Hashable & Sendable, Value: Sendable>: Sendable {
+        private struct Entry: Sendable {
             var value: Value
-            var prev: Node?
-            var next: Node?
-
-            init(key: Key, value: Value) {
-                self.key = key
-                self.value = value
-            }
+            var prev: Key?
+            var next: Key?
         }
 
-        private let lock = NSLock()
-        private var storage: [Key: Node] = [:]
-        private var head: Node?
-        private var tail: Node?
+        private struct State: Sendable {
+            var storage: [Key: Entry] = [:]
+            var head: Key?
+            var tail: Key?
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
         let capacity: Int
 
         init(capacity: Int = 256) {
@@ -39,67 +37,76 @@ enum DisplayProvider {
         }
 
         func get(_ key: Key) -> Value? {
-            lock.lock()
-            defer { lock.unlock() }
-            guard let node = storage[key] else { return nil }
-            moveToHead(node)
-            return node.value
+            state.withLock { s in
+                guard let entry = s.storage[key] else { return nil }
+                Self.moveToHead(key, in: &s)
+                return entry.value
+            }
         }
 
         func set(_ key: Key, _ value: Value) {
-            lock.lock()
-            defer { lock.unlock() }
-            if let node = storage[key] {
-                node.value = value
-                moveToHead(node)
-                return
-            }
-            let node = Node(key: key, value: value)
-            storage[key] = node
-            insertAtHead(node)
-            if storage.count > capacity, let oldest = tail {
-                removeNode(oldest)
-                storage.removeValue(forKey: oldest.key)
+            state.withLock { s in
+                if var existing = s.storage[key] {
+                    existing.value = value
+                    s.storage[key] = existing
+                    Self.moveToHead(key, in: &s)
+                    return
+                }
+                s.storage[key] = Entry(value: value, prev: nil, next: nil)
+                Self.insertAtHead(key, in: &s)
+                if s.storage.count > capacity, let oldest = s.tail {
+                    Self.remove(oldest, in: &s)
+                    s.storage.removeValue(forKey: oldest)
+                }
             }
         }
 
         func removeAll() {
-            lock.lock()
-            defer { lock.unlock() }
-            storage.removeAll()
-            head = nil
-            tail = nil
-        }
-
-        private func moveToHead(_ node: Node) {
-            guard head !== node else { return }
-            removeNode(node)
-            insertAtHead(node)
-        }
-
-        private func insertAtHead(_ node: Node) {
-            node.next = head
-            node.prev = nil
-            head?.prev = node
-            head = node
-            if tail == nil {
-                tail = node
+            state.withLock { s in
+                s.storage.removeAll()
+                s.head = nil
+                s.tail = nil
             }
         }
 
-        private func removeNode(_ node: Node) {
-            if let prev = node.prev {
-                prev.next = node.next
+        private static func moveToHead(_ key: Key, in s: inout State) {
+            guard s.head != key else { return }
+            remove(key, in: &s)
+            insertAtHead(key, in: &s)
+        }
+
+        private static func insertAtHead(_ key: Key, in s: inout State) {
+            guard var entry = s.storage[key] else { return }
+            entry.prev = nil
+            entry.next = s.head
+            s.storage[key] = entry
+            if let oldHead = s.head, var headEntry = s.storage[oldHead] {
+                headEntry.prev = key
+                s.storage[oldHead] = headEntry
+            }
+            s.head = key
+            if s.tail == nil {
+                s.tail = key
+            }
+        }
+
+        private static func remove(_ key: Key, in s: inout State) {
+            guard var entry = s.storage[key] else { return }
+            if let prevKey = entry.prev, var prevEntry = s.storage[prevKey] {
+                prevEntry.next = entry.next
+                s.storage[prevKey] = prevEntry
             } else {
-                head = node.next
+                s.head = entry.next
             }
-            if let next = node.next {
-                next.prev = node.prev
+            if let nextKey = entry.next, var nextEntry = s.storage[nextKey] {
+                nextEntry.prev = entry.prev
+                s.storage[nextKey] = nextEntry
             } else {
-                tail = node.prev
+                s.tail = entry.prev
             }
-            node.prev = nil
-            node.next = nil
+            entry.prev = nil
+            entry.next = nil
+            s.storage[key] = entry
         }
     }
 
@@ -142,14 +149,15 @@ enum DisplayProvider {
         _ = memoryPressureSource
         #endif
         let providerID = fontProviderIdentifier(fonts)
-        // Inline math (.text, .script, etc.) should never be broken into multiline stacked boxes.
-        // It must always typeset at its natural single-line width.
-        let effectiveMaxWidth: CGFloat = 0
+        // Inline math (.text) stays single-line; display math honors finite proposed width for wrapping.
+        let effectiveMaxWidth: CGFloat = (style == .display && proposedWidth.isFinite && proposedWidth > 0)
+            ? proposedWidth.rounded()
+            : 0
         let key = Key(
             latex: latex,
             font: font,
             style: style,
-            proposedWidth: effectiveMaxWidth.rounded(),
+            proposedWidth: effectiveMaxWidth,
             fontProviderID: providerID,
             textFallbackFontName: textFallbackFontName
         )
