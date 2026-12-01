@@ -149,40 +149,25 @@ enum TableLayout {
         var rowTags: [DisplayList?] = Array(repeating: nil, count: cells.count)
         var tagExtraWidth: CGFloat = 0
         if hoistTags {
-            for r in 0..<cells.count where !table.fullWidthRows.contains(r) {
-                let policy = r < rowPolicies.count
-                    ? rowPolicies[r]
-                    : (suppress: false, explicitTag: nil)
-                let tagSpec: MathAtom.Tag?
-                var bareMarker: String?
-                if let explicit = policy.explicitTag {
-                    tagSpec = explicit
-                    bareMarker = EquationNumbering.flattenList(explicit.contents)
-                } else if policy.suppress {
-                    tagSpec = nil
-                } else if tableNumbers, let counter = equationCounter {
-                    let bare = counter.takeString()
-                    bareMarker = bare
-                    tagSpec = MathAtom.Tag(
-                        contents: EquationNumbering.numberList(bare),
-                        parenthesize: true
-                    )
-                } else {
-                    tagSpec = nil
-                }
-                if let bare = bareMarker, !bare.isEmpty, let labelMap, r < table.rows.count {
-                    for name in EquationNumbering.rowLabelNames(cells: table.rows[r]) {
-                        labelMap.bind(name, to: bare)
-                    }
-                }
-                guard let tagSpec else { continue }
-                let tagDisplay = EquationNumbering.makeTagDisplay(tagSpec, env: cellEnv, typeset: typeset)
-                rowTags[r] = tagDisplay
-                rowAscent[r] = max(rowAscent[r], tagDisplay.ascent)
-                rowDescent[r] = max(rowDescent[r], tagDisplay.descent)
-                let tagX = max(contentWidth + tagGap, tagTargetWidth - tagDisplay.width)
-                tagExtraWidth = max(tagExtraWidth, tagX + tagDisplay.width - contentWidth)
-            }
+            let tagResult = buildRowTags(
+                TagBuildInput(
+                    table: table,
+                    rowCount: cells.count,
+                    rowPolicies: rowPolicies,
+                    tableNumbers: tableNumbers,
+                    equationCounter: equationCounter,
+                    labelMap: labelMap,
+                    cellEnv: cellEnv,
+                    contentWidth: contentWidth,
+                    tagGap: tagGap,
+                    tagTargetWidth: tagTargetWidth
+                ),
+                typeset: typeset,
+                rowAscent: &rowAscent,
+                rowDescent: &rowDescent
+            )
+            rowTags = tagResult.tags
+            tagExtraWidth = tagResult.extraWidth
         }
 
         let hlineHeight = hlines.reduce(CGFloat(0)) {
@@ -301,42 +286,108 @@ enum TableLayout {
             children: &children
         )
 
-        var leftFence = ""
-        var rightFence = ""
-        switch table.environment {
-        case "pmatrix": leftFence = "("; rightFence = ")"
-        case "bmatrix": leftFence = "["; rightFence = "]"
-        case "vmatrix": leftFence = "|"; rightFence = "|"
-        case "Vmatrix": leftFence = "\u{2016}"; rightFence = "\u{2016}"
-        case "Bmatrix": leftFence = "{"; rightFence = "}"
-        case "cases": leftFence = "{"; rightFence = ""
-        default: break
+        let content = DisplayList(
+            ascent: totalAscent,
+            descent: totalDescent,
+            width: contentWidth + tagExtraWidth,
+            children: children
+        )
+        guard let fences = environmentFences[table.environment] else {
+            return .list(content)
         }
 
-        let finalContentWidth = contentWidth + tagExtraWidth
+        return wrapWithFences(
+            fences,
+            content: content,
+            styleFont: styleFont,
+            styleMetrics: styleMetrics
+        )
+    }
 
-        if leftFence.isEmpty, rightFence.isEmpty {
-            return .list(
-                DisplayList(
-                    ascent: totalAscent,
-                    descent: totalDescent,
-                    width: finalContentWidth,
-                    children: children
+    private struct TagBuildInput {
+        let table: MathAtom.Table
+        let rowCount: Int
+        let rowPolicies: [(suppress: Bool, explicitTag: MathAtom.Tag?)]
+        let tableNumbers: Bool
+        let equationCounter: EquationCounter?
+        let labelMap: EquationLabelMap?
+        let cellEnv: MathEnvironment
+        let contentWidth: CGFloat
+        let tagGap: CGFloat
+        let tagTargetWidth: CGFloat
+    }
+
+    private static let environmentFences: [String: (left: String, right: String)] = [
+        "pmatrix": ("(", ")"),
+        "bmatrix": ("[", "]"),
+        "vmatrix": ("|", "|"),
+        "Vmatrix": ("\u{2016}", "\u{2016}"),
+        "Bmatrix": ("{", "}"),
+        "cases": ("{", "")
+    ]
+
+    private static func buildRowTags(
+        _ input: TagBuildInput,
+        typeset: (MathList, MathEnvironment) -> DisplayList,
+        rowAscent: inout [CGFloat],
+        rowDescent: inout [CGFloat]
+    ) -> (tags: [DisplayList?], extraWidth: CGFloat) {
+        var rowTags: [DisplayList?] = Array(repeating: nil, count: input.rowCount)
+        var tagExtraWidth: CGFloat = 0
+        for r in 0..<input.rowCount where !input.table.fullWidthRows.contains(r) {
+            let policy = r < input.rowPolicies.count
+                ? input.rowPolicies[r]
+                : (suppress: false, explicitTag: nil)
+            let tagSpec: MathAtom.Tag?
+            var bareMarker: String?
+            if let explicit = policy.explicitTag {
+                tagSpec = explicit
+                bareMarker = EquationNumbering.flattenList(explicit.contents)
+            } else if policy.suppress {
+                tagSpec = nil
+            } else if input.tableNumbers, let counter = input.equationCounter {
+                let bare = counter.takeString()
+                bareMarker = bare
+                tagSpec = MathAtom.Tag(
+                    contents: EquationNumbering.numberList(bare),
+                    parenthesize: true
                 )
-            )
+            } else {
+                tagSpec = nil
+            }
+            if let bare = bareMarker, !bare.isEmpty, let labelMap = input.labelMap, r < input.table.rows.count {
+                for name in EquationNumbering.rowLabelNames(cells: input.table.rows[r]) {
+                    labelMap.bind(name, to: bare)
+                }
+            }
+            guard let tagSpec else { continue }
+            let tagDisplay = EquationNumbering.makeTagDisplay(tagSpec, env: input.cellEnv, typeset: typeset)
+            rowTags[r] = tagDisplay
+            rowAscent[r] = max(rowAscent[r], tagDisplay.ascent)
+            rowDescent[r] = max(rowDescent[r], tagDisplay.descent)
+            let tagX = max(input.contentWidth + input.tagGap, input.tagTargetWidth - tagDisplay.width)
+            tagExtraWidth = max(tagExtraWidth, tagX + tagDisplay.width - input.contentWidth)
         }
+        return (rowTags, tagExtraWidth)
+    }
 
-        let glyphHeight = totalAscent + totalDescent
+    private static func wrapWithFences(
+        _ fences: (left: String, right: String),
+        content: DisplayList,
+        styleFont: MathFont,
+        styleMetrics: FontMetrics
+    ) -> DisplayNode {
+        let glyphHeight = content.ascent + content.descent
         let padding = styleMetrics.mathUnit * 2
 
         var wrapped: [DisplayNode] = []
         var x: CGFloat = 0
-        var ascent = totalAscent
-        var descent = totalDescent
+        var ascent = content.ascent
+        var descent = content.descent
 
-        if !leftFence.isEmpty {
+        if !fences.left.isEmpty {
             appendFence(
-                leftFence,
+                fences.left,
                 glyphHeight: glyphHeight,
                 styleFont: styleFont,
                 styleMetrics: styleMetrics,
@@ -347,17 +398,17 @@ enum TableLayout {
             )
             x += padding
         }
-        for var child in children {
+        for var child in content.children {
             var pos = child.position
             pos.x += x
             child.position = pos
             wrapped.append(child)
         }
-        x += finalContentWidth
-        if !rightFence.isEmpty {
+        x += content.width
+        if !fences.right.isEmpty {
             x += padding
             appendFence(
-                rightFence,
+                fences.right,
                 glyphHeight: glyphHeight,
                 styleFont: styleFont,
                 styleMetrics: styleMetrics,

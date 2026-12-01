@@ -326,7 +326,13 @@ public enum MathSVG {
                 let count = CTRunGetGlyphCount(ctRun)
                 guard count > 0 else { continue }
                 let attrs = CTRunGetAttributes(ctRun) as NSDictionary
-                let runFont = (attrs[kCTFontAttributeName as String] as! CTFont?) ?? ctFont
+                let rawFont = attrs[kCTFontAttributeName as String] as CFTypeRef?
+                let runFont: CTFont = if let rawFont, CFGetTypeID(rawFont) == CTFontGetTypeID() {
+                    // Safe after CFGetTypeID check against CTFontGetTypeID().
+                    unsafeDowncast(rawFont, to: CTFont.self)
+                } else {
+                    ctFont
+                }
 
                 var glyphs = [CGGlyph](repeating: 0, count: count)
                 var positions = [CGPoint](repeating: .zero, count: count)
